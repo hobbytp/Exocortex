@@ -12,7 +12,8 @@ import tempfile
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 from exo.files import Target, sha256, staged_file
-from exo.protocol import CLEANUP, STATUS, check_counts, check_preview, emit, failure, request_id, strict_json
+from exo.protocol import (CLEANUP, STATUS, check_counts, check_preview, cleanup_action, emit,
+                          failure, request_id, strict_json)
 from exo.release import MEMORY_SKILLS, verify_installed
 from exo.scope import MemoryProblem
 
@@ -112,9 +113,7 @@ def verify_worker(args, source, stage, worker, checked):
 
 def cleanup_preview(argv, msg):
     """This route only imports the scanner. No target, output or execution switches."""
-    uid = msg["run_id"]
-    if argv[1:] not in (["--run-id", uid], ["--run-id=" + uid]):
-        raise ValueError("只读预览仅接受 --run-id")
+    action = cleanup_action(argv[1:], msg["run_id"])
     phase = "environment"
     try:
         home = os.environ.get("EXOCORTEX_HOME")
@@ -127,17 +126,24 @@ def cleanup_preview(argv, msg):
             msg.update(verify_installed(TOOLS.parent, CLEANUP, Path(installed)))
         phase = "environment"
         from windows_disk_cleanup import scan
+        if action == "analyze":
+            from windows_disk_cleanup import nvidia, usage
+            scanner = usage
+            policy = dict(days=nvidia.DAYS, keep=nvidia.KEEP)
+        else:
+            scanner = scan
+            policy = dict(days=7)
         phase = "scan"
-        plan = scan.collect()
+        plan = scanner.collect()
         if installed:
             phase = "installation"
             verify_installed(TOOLS.parent, CLEANUP, Path(installed))
         phase = "verify"
         code = 3 if plan.limited else 0
         result = dict(msg, status=STATUS[code], exit_code=code, checks=plan.summary(),
-                      reason=scan.PARTIAL if plan.limited else None,
-                      effective_args=dict(tool=CLEANUP, action="preview", drive="C", days=7))
-        check_preview(result)
+                      reason=scanner.PARTIAL if plan.limited else None,
+                      effective_args=dict(tool=CLEANUP, action=action, drive="C", **policy))
+        check_preview(result, action)
         return result
     except Exception:
         # Do not expose paths from OS exceptions, even on a failed scan.

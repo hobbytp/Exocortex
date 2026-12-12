@@ -104,7 +104,9 @@ $runId = (New-Guid).ToString()
 $actualExit = $LASTEXITCODE
 ```
 
-核对本次调用标识、安装与工具版本和真实退出码。完整与受限结果都必须有 `checks.read_only=true`、`checks.deleted=0` 和三类汇总，`output` 为空。退出码 3 表示部分范围未覆盖，需解释原因。实际清理不通过技能执行，勿将文件交付的说明套用到预览结果。
+核对本次调用标识、安装与工具版本、请求模式和真实退出码。默认 `preview` 只汇总临时文件和两种浏览器缓存。若要分析主要目录、开发工具缓存和 NVIDIA 历史安装包，请另取一个新 UUID，在上述启动器命令末尾追加 `--analyze`。这次 `effective_args.action` 应为 `analyze`，可能耗时数分钟。`checks.categories` 为分类占用，`checks.nvidia` 单列安装包估算，二者不可相加。
+
+完整与受限结果都必须有 `checks.read_only=true`、`checks.deleted=0`，`output` 为空。退出码 3 表示有统计范围未覆盖或存在操作阻断，需解释原因。实际清理只允许本人双击并在本机确认。共享代码版本变化后，旧安装会拒绝启动，按本手册重新预览和核对发布范围。
 
 ## Claude Code 的调用后检查
 

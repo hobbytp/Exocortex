@@ -9,7 +9,7 @@ import shlex
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from exo.protocol import CLEANUP, check_result, request_id
+from exo.protocol import CLEANUP, check_result, cleanup_action, request_id
 from exo.release import MEMORY_SKILLS, SKILLS, verify_installed
 
 
@@ -24,7 +24,10 @@ def launcher_in(command, cwd):
             continue
         if not script.is_absolute():
             script = Path(cwd) / script
-        return script.parent, request_id(args[index + 1:])
+        argv = args[index + 1:]
+        uid = request_id(argv)
+        action = cleanup_action(argv, uid) if script.parent.name == CLEANUP else None
+        return script.parent, uid, action
     return None
 
 
@@ -39,7 +42,7 @@ def inspect_event(event, root):
         call = launcher_in(command, event.get("cwd", os.getcwd()))
         if call is None:
             return None
-        folder, expected = call
+        folder, expected, action = call
         if event.get("hook_event_name") == "PostToolUse" and isinstance(event.get("tool_response"), dict):
             result = event["tool_response"]
             if result.get("interrupted"):
@@ -52,12 +55,14 @@ def inspect_event(event, root):
                 return "unconfirmed"
             code, raw = int(match[1]), failure[match.end():]
         installation = None if code == 1 else verify_installed(Path(root), folder.name, folder)
-        msg = check_result(expected, code, raw, installation=installation, tool=folder.name)
+        msg = check_result(expected, code, raw, installation=installation, tool=folder.name, action=action)
         if code != 1 and msg["effective_args"]["tool"] != folder.name:
             return "unconfirmed"
         if folder.name in MEMORY_SKILLS and code == 0:
             return "memory"
         if folder.name == CLEANUP and code != 1:
+            if action == "analyze":
+                return "analysis" if code == 0 else "analysis_limited"
             return "preview" if code == 0 else "preview_limited"
         return msg["status"]
     except (KeyError, OSError, TypeError, ValueError, RuntimeError):
@@ -78,6 +83,9 @@ def reply(kind, status):
             return {"decision": "block", "reason": note}
     elif status == "memory":
         note = "经验查询或更新的标识、退出状态和版本已核对。请按实际结果说明范围和依据。"
+    elif status in ("analysis", "analysis_limited"):
+        coverage = "分析受限，请说明跳过和阻断原因。" if status == "analysis_limited" else "分析完成。"
+        note = coverage + "分别说明可用空间、目录占用和安装包估算，勿相加。本次未删除文件，勿代为清理。"
     elif status in ("preview", "preview_limited"):
         coverage = "预览范围不完整，请说明跳过原因。" if status == "preview_limited" else "预览已完成。"
         note = coverage + "只报告候选量。未删除文件，请用户在本机双击工具自行确认，勿代为执行。"

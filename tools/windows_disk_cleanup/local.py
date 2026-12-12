@@ -22,9 +22,31 @@ def details(plan):
 
 def _choose():
     print("\n普通清理    1 临时文件    2 Edge    3 Chrome    A 全部普通项")
-    print("查看        L 候选明细    R 重新扫描")
+    print("查看        L 候选明细    R 重新扫描    I 只读分析大目录占用")
+    print("共享下载    N 单独核对 NVIDIA 旧安装包（不含解压数据和日志）")
     print("单独操作    B 清空 C 盘回收站    S 打开磁盘清理    D 维护系统组件")
     return input("\n请选择一项，直接回车退出  ").strip().upper()
+
+
+def _installers():
+    from windows_disk_cleanup import nvidia, remove
+
+    plan = nvidia.collect()
+    preview.display_installers(plan)
+    if plan.blocked or not plan.items:
+        print("本轮未执行 NVIDIA 专项删除。")
+        return 3 if plan.limited else 0
+    print(f"\n本次候选相对于 C:\\ProgramData\\{nvidia.GRD}。")
+    for item in plan.items:
+        print(f"  {preview.size(item.state.size):>12}  {item.path.parent.name}\\{item.path.name}")
+    message = (f"将永久删除全机用户共享的 {len(plan.items)} 个 NVIDIA 旧驱动安装包，"
+               f"逻辑大小 {preview.size(plan.summary()['bytes'])}。\n"
+               "文件不进回收站。离线重装这些版本时可能需要重新下载。\n"
+               "请确认下载和安装已结束，其他用户也不再需要这些安装包。保留解压数据和日志。")
+    if not confirm.request("NVIDIA", message):
+        print("已取消，未执行清理。")
+        return 0
+    return remove.clean_installers(plan)
 
 
 def session(ordinary, system):
@@ -38,10 +60,15 @@ def session(ordinary, system):
             while choice == "L":
                 details(plan)
                 choice = _choose()
+            if choice == "I":
+                preview.analyze()
+                continue
             if choice != "R":
                 break
         if choice in ("B", "S", "D"):
             return system(choice)
+        if choice == "N":
+            return _installers()
         categories = {"1": ("temp",), "2": ("edge",), "3": ("chrome",), "A": tuple(scan.LABELS)}.get(choice)
         if not categories:
             print("已退出，未执行清理。")

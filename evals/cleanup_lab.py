@@ -25,7 +25,13 @@ class CleanupLab(Case):
     def setUp(self):
         super().setUp()
         self.assertEqual(self.folder.resolve().parent, TEST_DIR.resolve())
-        self.profile = self.folder / "用户 甲"
+        self.drive = self.folder / "C"
+        self.program_data = self.drive / "ProgramData"
+        self.program_data.mkdir(parents=True)
+        for name in ("Windows", "Program Files", "Program Files (x86)"):
+            (self.drive / name).mkdir()
+        self.grd = self.program_data / "NVIDIA Corporation/NVIDIA app/UpdateFramework/ota-artifacts/grd"
+        self.profile = self.drive / "Users/用户 甲"
         self.local = self.profile / "AppData/Local"
         self.temp = self.local / "Temp"
         self.temp.mkdir(parents=True)
@@ -42,6 +48,19 @@ class CleanupLab(Case):
         self.assertTrue(path.resolve().is_relative_to(self.local.resolve()))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+        return path
+
+    def installer(self, key, version, *, paired=True, data=b"exe"):
+        """One synthetic GRD download. No executable or real driver contents."""
+        group = self.grd / f"{key:032x}"
+        path = group / f"{version}-notebook-win10-win11-64bit-international-dch-whql-g.exe"
+        self.assertTrue(path.resolve().is_relative_to(self.program_data.resolve()))
+        group.mkdir(parents=True)
+        path.write_bytes(data)
+        if paired:
+            display = self.grd / "post-processing" / group.name / "Display.Driver"
+            display.mkdir(parents=True)
+            (display / "DisplayDriver.nvi").write_bytes(b"keep")
         return path
 
     def long_file(self, *, deep=False):
@@ -64,6 +83,7 @@ class CleanupLab(Case):
     def machine(self, processes=()):
         from windows_disk_cleanup import native, scan
         with patch.object(native, "local_directory", return_value=self.local), \
+                patch.object(native, "program_data_directory", return_value=self.program_data), \
                 patch.object(native, "processes", return_value=set(processes)), \
                 patch.object(scan, "time_ns", return_value=NOW):
             yield
@@ -74,6 +94,7 @@ class CleanupLab(Case):
         root = "raise OSError('private-path-must-not-leak')" if fail else f"return Path({str(self.local)!r})"
         with (path / "native.py").open("a", encoding="utf-8") as stream:
             stream.write(f"\n\ndef local_directory():\n    {root}\n"
+                         f"\n\ndef program_data_directory():\n    return Path({str(self.program_data)!r})\n"
                          f"\n\ndef processes():\n    return set({tuple(running)!r})\n")
         with (path / "scan.py").open("a", encoding="utf-8") as stream:
             stream.write(f"\n\ndef time_ns():\n    return {NOW}\n")

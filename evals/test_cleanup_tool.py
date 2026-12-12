@@ -1,4 +1,4 @@
-"""W1 and W7. Exercise the real JSON interface against a disposable tool copy."""
+"""W1, W7 and W8. Exercise the JSON interface against a disposable tool copy."""
 from copy import deepcopy
 import json
 import os
@@ -71,6 +71,8 @@ class Runner(CleanupLab):
 
     def test_rejects_execution_and_invalid_environment(self):
         for flags in [("--execute",), ("--yes",), ("--overwrite",),
+                      ("--analyze", "--execute"), ("--analyze", "--analyze"),
+                      ("--analyze", "--root", self.drive), ("--analyze=true",), ("--nvidia",),
                       ("--root", self.local), (self.private,), ("--confirm", "CLEAN"), ("-o", self.guard)]:
             with self.subTest(flags=flags):
                 proc = self.call(*flags)
@@ -86,6 +88,67 @@ class Runner(CleanupLab):
             proc = self.call(**options)
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(json.loads(proc.stdout)["checks"]["stage"], "environment")
+
+    def test_analysis_is_opt_in_binds_the_requested_mode_and_has_no_execution_imports(self):
+        self.file("uv/cache/data", b"x" * 8192)
+        for key in range(3):
+            self.installer(key, f"550.0{key}")
+        ordinary = self.call()
+        with self.assertRaises(Unconfirmed):
+            check_result(self.uid, 0, ordinary.stdout, tool=TOOL, action="analyze")
+        for app, code in [((), 0), (("nvidia app.exe",), 3)]:
+            self.uid = str(uuid.uuid4())
+            self.fixture_module(self.package, running=app)
+            proc = self.call("--analyze")
+            self.assertEqual(proc.returncode, code, proc.stdout)
+            msg = check_result(self.uid, code, proc.stdout, tool=TOOL, action="analyze")
+            self.assertIsNone(msg["output"])
+            self.assertEqual(msg["effective_args"], dict(tool=TOOL, action="analyze", drive="C",
+                                                        days=180, keep=2))
+            checks = msg["checks"]
+            self.assertEqual(checks["categories"]["uv"]["files"], 1)
+            self.assertEqual(checks["nvidia"]["files"], 1)
+            self.assertEqual(checks["nvidia"]["blocked"], "running" if app else None)
+            self.assertIn("allocated_bytes", checks)
+            self.assertEqual(checks["deleted"], 0)
+            self.assertNotIn("550.00", proc.stdout + proc.stderr)
+            with self.assertRaises(Unconfirmed):
+                check_result(self.uid, code, proc.stdout, tool=TOOL, action="preview")
+        self.fixture_module(self.package, fail=True)
+        proc = self.call("--analyze")
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(check_result(self.uid, 1, proc.stdout, tool=TOOL, action="analyze")["checks"],
+                         {"stage": "scan"})
+
+    def test_reject_inconsistent_or_disclosing_analysis(self):
+        for key in range(3):
+            self.installer(key, f"550.0{key}")
+        self.fixture_module(self.package, running=("nvidia overlay.exe",))
+        proc = self.call("--analyze")
+        self.assertEqual(proc.returncode, 3, proc.stdout)
+        good = check_result(self.uid, 3, proc.stdout, tool=TOOL, action="analyze")
+        for field, value in [
+            ("effective_args.action", "delete"), ("effective_args.keep", 1), ("effective_args.days", 180.0),
+            ("output", str(self.guard)), ("checks.path", str(self.guard)), ("checks.read_only", 1),
+            ("checks.deleted", 1), ("checks.deleted", False), ("checks.files", 0),
+            ("checks.allocated_bytes", -1), ("checks.duplicates", True), ("checks.capacity_bytes", 0),
+            ("checks.free_bytes", good["checks"]["capacity_bytes"] + 1),
+            ("checks.categories.uv.allocated_bytes", 1000), ("checks.categories.uv.names", []),
+            ("checks.categories.uv.skipped", {str(self.guard): 1}), ("checks.categories.other", {}),
+            ("checks.nvidia.blocked", None), ("checks.nvidia.blocked", "fake"),
+            ("checks.nvidia.files", False), ("checks.nvidia.bytes", 0), ("checks.nvidia.groups", 4),
+            ("checks.nvidia.path", str(self.private)), ("checks.nvidia.skipped", {"retained": 0}),
+            ("checks.nvidia.skipped", {"recent": 2}), ("checks.nvidia.skipped", {"secret": 2}),
+            ("reason", str(self.private)), ("applied_records", [str(self.private)]),
+        ]:
+            msg = deepcopy(good)
+            row = msg
+            *parents, name = field.split(".")
+            for parent in parents:
+                row = row[parent]
+            row[name] = value
+            with self.subTest(field=field), self.assertRaises(Unconfirmed):
+                check_result(self.uid, 3, json.dumps(msg), tool=TOOL, action="analyze")
 
     def test_reject_inconsistent_or_disclosing_preview(self):
         self.fixture_module(self.package, running=("msedge.exe",))
@@ -129,7 +192,8 @@ class Installation(CleanupLab):
         self.assertEqual(run(["git", "-c", "core.excludesFile=", "check-ignore", "--no-index",
                               entry], ROOT).returncode, 1)
         policy = (ROOT / entry).read_text(encoding="utf-8")
-        for word in ("只读", "不得", "cleanup.bat", "双击", "桌面弹窗", "limited/3"):
+        for word in ("只读", "不得", "cleanup.bat", "双击", "桌面弹窗", "limited/3",
+                     "--analyze", "NVIDIA", "allocated_bytes", "180"):
             self.assertIn(word, policy)
         for word in ("CLEAN", "EMPTY C", "allowed-tools"):
             self.assertNotIn(word, policy)
@@ -138,7 +202,9 @@ class Installation(CleanupLab):
         root, home, state = self.folder / "checkout", self.folder / "home", self.folder / "state"
         sandbox_source(root)
         package = root / "tools" / PACKAGE.name
-        self.fixture_module(package, running=("msedge.exe",))
+        self.fixture_module(package, running=("msedge.exe", "nvidia app.exe"))
+        for i in range(3):
+            self.installer(i, f"550.0{i}")
         junction(PY.parents[1], package / ".venv")
         self.file("Temp/不会删除.tmp")
         env = dict(EXOCORTEX_HOME=str(root), EXOCORTEX_STATE_DIR=str(state))
@@ -174,6 +240,24 @@ class Installation(CleanupLab):
                         note = reply("PostToolUse", actual)["hookSpecificOutput"]["additionalContext"]
                         self.assertIn("预览", note)
                         self.assertNotIn("文件摘要", note)
+                uid = str(uuid.uuid4())
+                analyzed = run([PY, "-IB", "-X", "utf8", script, "--run-id", uid, "--analyze"],
+                               self.folder, env=env)
+                self.assertEqual(analyzed.returncode, 3, (analyzed.stdout, analyzed.stderr))
+                analysis = check_result(uid, 3, analyzed.stdout, installation=evidence, tool=TOOL, action="analyze")
+                self.assertEqual(analysis["checks"]["nvidia"]["bytes"], 3)
+                if host == "claude":
+                    command = f'python "{script.as_posix()}" --run-id {uid}'
+                    event = dict(tool_name="Bash", hook_event_name=kind,
+                                 tool_input=dict(command=command), error="Exit code 3\n" + analyzed.stdout)
+                    self.assertEqual(inspect_event(event, root), "unconfirmed")
+                    event["tool_input"]["command"] = command + " --analyze"
+                    self.assertEqual(inspect_event(event, root), "analysis_limited")
+                    for status in ("analysis", "analysis_limited"):
+                        note = reply(kind, status)["hookSpecificOutput"]["additionalContext"]
+                        self.assertIn("占用", note)
+                        self.assertIn("未删除", note)
+                        self.assertNotIn("交付", note)
             with (package / "scan.py").open("a", encoding="utf-8") as stream:
                 stream.write("\nraise AssertionError('must never run')\n")
             denied = run([PY, "-IB", "-X", "utf8", script, "--run-id", uid], self.folder, env=env)

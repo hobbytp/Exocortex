@@ -43,6 +43,15 @@ def request_id(argv):
     return valid_id(ids[0])
 
 
+def cleanup_action(argv, uid):
+    """Bind the requested read-only mode independently of the response."""
+    analyze = argv[-1:] == ["--analyze"]
+    args = argv[:-1] if analyze else argv
+    if args not in (["--run-id", uid], ["--run-id=" + uid]):
+        raise ValueError("只读预览仅接受 --run-id 及末尾可选的 --analyze")
+    return "analyze" if analyze else "preview"
+
+
 def strict_json(raw: str):
     def unique(pairs):
         result = {}
@@ -165,47 +174,93 @@ def check_memory_result(msg, tool):
                 raise ValueError("memory read mismatch")
 
 
-def check_preview(msg):
-    """Accept a fixed aggregate, never a list of paths or an execution response."""
+def _natural(value):
+    return type(value) is int and value >= 0
+
+
+def _skips(skipped, reasons):
+    return (isinstance(skipped, dict) and skipped.keys() <= reasons.keys()
+            and all(_count(count) for count in skipped.values()))
+
+
+def _check_categories(checks, labels, reasons, limits, field):
+    groups = checks["categories"]
+    if (not isinstance(groups, dict) or groups.keys() != labels.keys()
+            or not _natural(checks["files"]) or not _natural(checks[field])):
+        raise ValueError("invalid preview totals")
+    files = size = 0
+    limited = False
+    for row in groups.values():
+        if (not isinstance(row, dict) or set(row) != {"files", field, "skipped"}
+                or not _natural(row["files"]) or not _natural(row[field])
+                or (not row["files"] and row[field]) or not _skips(row["skipped"], reasons)):
+            raise ValueError("invalid preview category")
+        limited |= bool(row["skipped"].keys() & limits)
+        files += row["files"]
+        size += row[field]
+    if checks["files"] != files or checks[field] != size:
+        raise ValueError("inconsistent preview totals")
+    return limited
+
+
+def _check_analysis(checks, args):
+    from windows_disk_cleanup import nvidia, usage
+
+    if (args != dict(tool=CLEANUP, action="analyze", drive="C", days=180, keep=2)
+            or type(args["days"]) is not int or type(args["keep"]) is not int
+            or set(checks) != {"categories", "read_only", "deleted", "files", "allocated_bytes",
+                               "duplicates", "capacity_bytes", "free_bytes", "nvidia"}
+            or not _count(checks["capacity_bytes"]) or not _natural(checks["free_bytes"])
+            or checks["free_bytes"] > checks["capacity_bytes"] or not _natural(checks["duplicates"])
+            or (not checks["files"] and checks["duplicates"])):
+        raise ValueError("invalid usage analysis")
+    limited = _check_categories(checks, usage.LABELS, usage.REASONS,
+                                usage.REASONS.keys(), "allocated_bytes")
+    row = checks["nvidia"]
+    if (not isinstance(row, dict) or set(row) != {"groups", "files", "bytes", "skipped", "blocked"}
+            or not all(_natural(row[k]) for k in ("groups", "files", "bytes"))
+            or not _skips(row["skipped"], nvidia.REASONS)
+            or row["groups"] != row["files"] + sum(row["skipped"].values())
+            or row["bytes"] < row["files"] or (not row["files"] and row["bytes"])
+            or ((row["files"] or "recent" in row["skipped"]) and row["skipped"].get("retained", 0) < 2)
+            or (row["blocked"] is not None and row["blocked"] not in nvidia.BLOCKS)
+            or (row["blocked"] in ("running", "process_unknown") and not row["files"])
+            or (row["blocked"] in ("unsafe_root", "unavailable_root") and row["groups"])):
+        raise ValueError("invalid installer estimate")
+    return bool(limited or row["blocked"] or nvidia.LIMITS.intersection(row["skipped"])), usage.PARTIAL
+
+
+def _check_ordinary(checks, args):
     from windows_disk_cleanup.scan import LABELS, LIMITS, PARTIAL, REASONS
 
-    def natural(value):
-        return type(value) is int and value >= 0
-
-    checks = msg["checks"]
-    args = msg["effective_args"]
-    if (set(msg) != REQUIRED or msg["output"] is not None
-            or args != dict(tool=CLEANUP, action="preview", drive="C", days=7)
+    if (args != dict(tool=CLEANUP, action="preview", drive="C", days=7)
             or type(args["days"]) is not int
-            or set(checks) != {"categories", "read_only", "deleted", "files", "bytes"}
-            or checks["read_only"] is not True or not natural(checks["deleted"]) or checks["deleted"]
-            or not natural(checks["files"]) or not natural(checks["bytes"])
-            or not isinstance(checks["categories"], dict) or checks["categories"].keys() != LABELS.keys()):
-        raise ValueError("invalid read-only preview")
-    limited = False
-    files = size = 0
+            or set(checks) != {"categories", "read_only", "deleted", "files", "bytes"}):
+        raise ValueError("invalid ordinary preview")
+    limited = _check_categories(checks, LABELS, REASONS, LIMITS, "bytes")
     for name, row in checks["categories"].items():
-        if (not isinstance(row, dict) or set(row) != {"files", "bytes", "skipped"}
-                or not natural(row["files"]) or not natural(row["bytes"])
-                or (not row["files"] and row["bytes"]) or not isinstance(row["skipped"], dict)):
-            raise ValueError("invalid preview category")
         skipped = row["skipped"]
-        if (skipped.keys() - REASONS.keys()
-                or any(not _count(value) for value in skipped.values())
-                or (name != "temp" and "recent" in skipped)
+        if ((name != "temp" and "recent" in skipped)
                 or (skipped.keys() & {"running", "process_unknown"}
                     and (name == "temp" or row["files"] or sum(skipped.values()) != 1))):
             raise ValueError("invalid preview limitation")
-        limited |= bool(LIMITS.intersection(skipped))
-        files += row["files"]
-        size += row["bytes"]
-    if (checks["files"] != files or checks["bytes"] != size
-            or msg["exit_code"] != (3 if limited else 0)
-            or msg["reason"] != (PARTIAL if limited else None)):
-        raise ValueError("inconsistent preview totals or status")
+    return limited, PARTIAL
 
 
-def check_result(expected, code, raw, *, installation=None, tool=None):
+def check_preview(msg, action="preview"):
+    """Accept a fixed aggregate, never paths or a response from a different mode."""
+    checks, args = msg["checks"], msg["effective_args"]
+    if (set(msg) != REQUIRED or msg["output"] is not None or msg["applied_records"] != []
+            or action not in ("preview", "analyze") or args["action"] != action
+            or checks["read_only"] is not True or not _natural(checks["deleted"]) or checks["deleted"]):
+        raise ValueError("invalid read-only preview")
+    validate = _check_analysis if action == "analyze" else _check_ordinary
+    limited, partial = validate(checks, args)
+    if msg["exit_code"] != (3 if limited else 0) or msg["reason"] != (partial if limited else None):
+        raise ValueError("inconsistent preview status")
+
+
+def check_result(expected, code, raw, *, installation=None, tool=None, action="preview"):
     """Caller supplies its own id and the actual exit code, never recovered from JSON."""
     try:
         valid_id(expected)
@@ -233,7 +288,7 @@ def check_result(expected, code, raw, *, installation=None, tool=None):
         if tool is not None and msg["effective_args"]["tool"] != tool:
             raise ValueError("tool name mismatch")
         if msg["effective_args"]["tool"] == CLEANUP:
-            check_preview(msg)
+            check_preview(msg, action)
             return msg
         if code == 3 and not msg["reason"]:
             raise ValueError("missing limitation")

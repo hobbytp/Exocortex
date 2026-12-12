@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .protocol import Unconfirmed, check_result, emit, failure, request_id
+from .protocol import CLEANUP, Unconfirmed, check_result, cleanup_action, emit, failure, request_id
 from .release import SKILLS, verify_installed
 
 
@@ -14,6 +14,7 @@ def launch(name, folder, argv):
     metadata = {}
     try:
         expected = request_id(argv)
+        action = cleanup_action(argv, expected) if name == CLEANUP else None
         root = Path(os.environ["EXOCORTEX_HOME"]).resolve(strict=True)
         metadata = verify_installed(root, name, folder)
         env_path = root / "tools" / SKILLS[name] / ".venv"
@@ -31,7 +32,7 @@ def launch(name, folder, argv):
 
     try:
         msg = check_result(expected, proc.returncode, proc.stdout.decode("utf-8"),
-                           installation=metadata, tool=name)
+                           installation=metadata, tool=name, action=action)
         if proc.returncode != 1 and msg["effective_args"]["tool"] != name:
             raise Unconfirmed("结果待核实，工具不匹配。")
     except (Unconfirmed, UnicodeError):

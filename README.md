@@ -6,13 +6,14 @@
 
 - [EPUB 转 PDF](tools/epub_to_pdf/README.md) 的高级入口按书中声明的阅读顺序验证章节。已有文件默认保留。
 - [一寸照排版](tools/id_photo/README.md) 可将已裁好的照片排到一张 6 寸纸上。一张纸放不下时会说明实排数量和差额。
-- [Windows 11 C 盘清理](tools/windows_disk_cleanup/README.md) 可在终端或 Agent 中只读估算临时文件和浏览器缓存。首次准备好独立环境后，双击 [cleanup.bat](tools/windows_disk_cleanup/cleanup.bat) 查看明细并自行确认。回收站和系统维护需单独选择。
+- [Windows 11 C 盘清理](tools/windows_disk_cleanup/README.md) 可只读预览临时文件和浏览器缓存，按需分析大目录、开发工具缓存与 NVIDIA 旧安装包。准备好独立环境后，双击 [cleanup.bat](tools/windows_disk_cleanup/cleanup.bat) 查看明细并自行确认。NVIDIA 共享安装包、回收站和系统维护需单独选择。
 
 **在 Codex 里使用**　先按[技能发布与撤销](adapters/README.md)预览所需技能，核对共享位置，确认后部署到选定项目。审阅并合并[宿主调用约定](adapters/agent-guidance.md)，让客户端在安装核验失败时停止。客户端需能访问指定的工具根和各自的 uv 环境。新会话里只需说明要做的事。
 
 - “把当前目录的 `sample.epub` 转成 `book.pdf`，告诉我转换结果。” 缺章时会指出失败位置。
 - “把已裁好的一寸照 `portrait.png` 排 18 张在一张六寸横版纸上，输出 `sheet.png`。” 默认版式只能放 10 张，交付时会说明还差 8 张。
 - “看看 C 盘有哪些缓存可以清理，大约占多少空间？” 已部署的 `windows-disk-cleanup` 技能返回分类估算和跳过原因。Agent 不执行删除。
+- “C 盘快满了，帮我查查哪些大目录占空间。” 同一技能可用 `--analyze` 查看主要分类、剩余空间及 NVIDIA 历史安装包的筛选结果。目录占用和安装包估算有重叠。
 - “记住这个项目的 EPUB 默认宽度是 1200px，依据是 T1。” 首次选择范围，换会话后直接说“把书转成 PDF”。如果只说“这次用 900px”，后续仍沿用项目偏好。
 - “记住队列示例用双栈实现，出自合成讲义第 3 节。” 之后可以按主题查回，也可以指定保存的缺章案例让 Agent 复核和提建议。详见[本地经验与项目隔离](adapters/memory.md)。
 

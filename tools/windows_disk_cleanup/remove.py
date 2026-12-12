@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 
-from . import native, scan
+from . import native, nvidia, scan
 from .preview import size
 
 DELETE = 0x10000
@@ -68,11 +68,15 @@ def _error(exc):
     return "failed"
 
 
-def _remove_one(item):
+def _remove_one(item, *, recheck=None):
     try:
         with native.opened(item.path, access=DELETE | native.READ_ATTRIBUTES, sharing=0) as handle:
             if native.file_state(handle) != item.state:
                 return "changed"
+            if recheck is not None:
+                reason = recheck(item)
+                if reason:
+                    return reason
             _mark_delete(handle)
     except OSError as exc:
         return _error(exc)
@@ -150,6 +154,10 @@ def clean(plan, categories):
         total.update(counts)
         if counts["deleted"] != len(items) or scan.LIMITS.intersection(plan.skipped[category]):
             incomplete = True
+    return _report(total, before, incomplete)
+
+
+def _report(total, before, incomplete):
     print(f"\n合计已删除 {total['deleted']:,} 个，文件逻辑大小 {size(total['bytes'])}。")
     after = free_space()
     if before is not None and after is not None:
@@ -160,3 +168,40 @@ def clean(plan, categories):
         print("有项目未能核实或处理，请查看上方原因。")
         return 3
     return 0
+
+
+def _remove_installer(item):
+    try:
+        with nvidia.downloads() as root:
+            if root is None or item.path.parent.parent != root:
+                return "changed"
+            with nvidia.inspect_group(root, item.path.parent.name) as current:
+                if current != item:
+                    return "changed"
+                return _remove_one(current, recheck=nvidia.recheck)
+    except OSError as exc:
+        return _error(exc)
+
+
+def clean_installers(plan):
+    """Never extend local consent to newly eligible groups or other shared data."""
+    if native.shell.IsUserAnAdmin():
+        print("NVIDIA 专项只允许普通权限运行，未执行删除。")
+        return 1
+    if plan.blocked:
+        print(f"暂停专项清理。{nvidia.BLOCKS[plan.blocked]}")
+        return 3
+    before = free_space()
+    counts = Counter()
+    for index, item in enumerate(plan.items):
+        outcome = nvidia.process_block() or _remove_installer(item)
+        if outcome in nvidia.BLOCKS:
+            print(f"暂停专项清理。{nvidia.BLOCKS[outcome]} 剩余 {len(plan.items) - index} 个未处理。")
+            break
+        counts[outcome] += 1
+        if outcome == "deleted":
+            counts["bytes"] += item.state.size
+    for reason, count in counts.items():
+        if reason in MESSAGES and count:
+            print(f"  {MESSAGES[reason]} × {count:,}")
+    return _report(counts, before, plan.limited or counts["deleted"] != len(plan.items))

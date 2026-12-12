@@ -83,7 +83,7 @@ def _optional_directory(parent, relative, skipped):
 def _inspect(plan, category, folder, entry, todo):
     skipped = plan.skipped[category]
     attrs = entry.stat(follow_symlinks=False).st_file_attributes
-    if attrs & (native.REPARSE | native.OFFLINE) or not native.safe_component(entry.name):
+    if attrs & native.NONLOCAL or not native.safe_component(entry.name):
         skipped["unsafe"] += 1
         return
     # Keep normal drive paths in the plan even when scandir uses an extended path.

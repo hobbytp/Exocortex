@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import stat
+import struct
 import sys
 import uuid
 
@@ -19,7 +20,9 @@ OPEN_REPARSE_POINT = 0x00200000
 BACKUP_SEMANTICS = 0x02000000
 REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
 OFFLINE = stat.FILE_ATTRIBUTE_OFFLINE
-PROTECTED = stat.FILE_ATTRIBUTE_READONLY | stat.FILE_ATTRIBUTE_SYSTEM | OFFLINE | REPARSE
+# FILE_ATTRIBUTE_RECALL_ON_OPEN and FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.
+NONLOCAL = OFFLINE | REPARSE | 0x40000 | 0x400000
+PROTECTED = stat.FILE_ATTRIBUTE_READONLY | stat.FILE_ATTRIBUTE_SYSTEM | NONLOCAL
 
 
 class UnsafePath(OSError):
@@ -87,6 +90,14 @@ def local_directory():
     return local
 
 
+def program_data_directory():
+    require_windows()
+    path = _known_folder("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97")
+    if path != Path("C:/ProgramData"):
+        raise UnsafePath("无法核实 C 盘共享数据目录")
+    return path
+
+
 def safe_component(name):
     return name not in (".", "..") and ":" not in name and not name.endswith((" ", "."))
 
@@ -101,7 +112,7 @@ def extended_path(path):
 
 def check_directory(path):
     info = os.lstat(extended_path(path))
-    if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & (REPARSE | OFFLINE):
+    if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & NONLOCAL:
         raise UnsafePath("目录不是普通本地目录")
 
 
@@ -114,7 +125,7 @@ class _Process(c.Structure):
 
 
 def processes():
-    """A failed or truncated enumeration cannot establish that a browser is closed."""
+    """A failed or truncated enumeration cannot establish that an app is closed."""
     snapshot = function(kernel, "CreateToolhelp32Snapshot", w.HANDLE, w.DWORD, w.DWORD)
     first = function(kernel, "Process32FirstW", w.BOOL, w.HANDLE, c.POINTER(_Process))
     advance = function(kernel, "Process32NextW", w.BOOL, w.HANDLE, c.POINTER(_Process))
@@ -191,14 +202,57 @@ def information(handle):
     return info
 
 
+class DirectoryReader:
+    """Sequential FILE_ID_BOTH_DIR_INFO enumeration, one buffer per scan.
+
+    On 64-bit Windows the header has NextEntryOffset at 0, AllocationSize at 48,
+    FileAttributes at 56, FileNameLength at 60, FileId at 96 and FileName at 104.
+    Reading these together avoids opening every file, including cloud placeholders.
+    """
+
+    _header = struct.Struct("<I44xqII32xQ")
+
+    def __init__(self, drive):
+        with opened(drive, directory=True) as handle:
+            self.volume = information(handle).volume
+        self.buffer = c.create_string_buffer(65536)
+
+    def entries(self, path, expected_id=None):
+        with opened(path, access=READ_ATTRIBUTES | 1, directory=True) as handle:  # FILE_LIST_DIRECTORY
+            info = information(handle)
+            index = info.index_high << 32 | info.index_low
+            if (info.volume != self.volume or not index or info.attributes & NONLOCAL
+                    or not info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY
+                    or (expected_id is not None and expected_id != index)):
+                raise UnsafePath()
+            buffer = self.buffer
+            while _basic(handle, 10, buffer, len(buffer)):  # FileIdBothDirectoryInfo
+                offset = 0
+                while True:
+                    step, allocated, attrs, length, file_id = self._header.unpack_from(buffer, offset)
+                    start = offset + self._header.size
+                    if (not length or length % 2 or start + length > len(buffer)
+                            or (step and (step < self._header.size + length or start + step > len(buffer)))):
+                        raise UnsafePath()
+                    name = c.wstring_at(c.addressof(buffer) + start, length // 2)
+                    if name not in (".", ".."):
+                        yield name, allocated, attrs, file_id
+                    if not step:
+                        break
+                    offset += step
+            code = c.get_last_error()
+            if code != 18:  # ERROR_NO_MORE_FILES
+                raise c.WinError(code)
+
+
 @contextmanager
 def directory(path):
     """Deny sharing for rename/delete while inspecting this directory."""
     with opened(path, directory=True, sharing=SHARE_READ_WRITE) as handle:
-        attrs = information(handle).attributes
-        if not attrs & stat.FILE_ATTRIBUTE_DIRECTORY or attrs & (REPARSE | OFFLINE):
+        info = information(handle)
+        if not info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY or info.attributes & NONLOCAL:
             raise UnsafePath()
-        yield
+        yield info
 
 
 def file_state(handle):
