@@ -1,0 +1,9 @@
+# Raw skill and tool bytes are covered by the release manifest.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.sh text eol=lf
+*.ico binary
+
+# Preserve the line endings of the two existing EPUB entry points.
+tools/epub_to_pdf/epub2pdf.py text eol=crlf
+tools/epub_to_pdf/epub2pdf_advanced.py text eol=crlf

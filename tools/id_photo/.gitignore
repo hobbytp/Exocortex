@@ -1,0 +1,19 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Personal photos and generated sheets
+/org_photo/
+/results/
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.heic

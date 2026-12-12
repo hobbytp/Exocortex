@@ -1,0 +1,63 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+
+# Build outputs
+.next/
+out/
+dist/
+
+# Git
+.git/
+.github/
+
+# IDE
+.vscode/
+.idea/
+
+# Secrets (handled via env_file)
+.env
+.env.local
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+
+# Keep local records and personal media out of the build context.
+.exo-local/
+knowledge/local/
+workspace/
+web-ui/workspace/
+epub/
+**/*.epub
+tools/epub_to_pdf/*.pdf
+tools/id_photo/org_photo/
+tools/id_photo/results/
+tools/id_photo/**/*.jpg
+tools/id_photo/**/*.jpeg
+tools/id_photo/**/*.png
+tools/id_photo/**/*.webp
+tools/id_photo/**/*.heic
+.playwright-mcp/
+.trae/
+
+# Large/unnecessary
+*.log
+*.md
+!README.md
+
+# Temporary
+tmp/
+temp/
+
+# Agent/Tool internal
+.agent/
+.agents/
+.claude/skills/openspec
+.claude/skills/openspec-*
+.serena/
+openspec/
+docs/

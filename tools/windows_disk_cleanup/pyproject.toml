@@ -1,0 +1,6 @@
+[project]
+name = "windows-disk-cleanup"
+version = "0.1.0"
+description = "Windows 11 C 盘只读预览和本地交互清理"
+requires-python = ">=3.11,<3.12"
+dependencies = []

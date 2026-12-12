@@ -1,0 +1,32 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN
+  新文档用简体中文撰写。保留 OpenSpec 的英文结构标题、SHALL/MUST 和场景关键字。
+  Exocortex 收集个人工作与学习工具。工具位于 tools/，可用 Python、Node.js、Rust 或 Go 实现。
+  web-ui/ 使用 Next.js、React 和 TypeScript，通过 Claude Code 与技能调用工具。模型接口可使用 OpenAI API 或兼容服务。
+  Python 使用 uv 和隔离的虚拟环境。TypeScript 使用 npm、ESLint 和 Prettier。
+  采用测试驱动开发，覆盖单元测试和集成测试。并行开发多个工具时用 Git worktree 隔离工作区。
+
+rules:
+  proposal:
+    - 说明用户场景、范围边界、受影响的工具和接口。标明破坏性变更和兼容性影响。
+    - 让 Capabilities 中的路径与增量规范目录对应，优先复用已有能力。
+  design:
+    - 说明关键决策和取舍。涉及数据、依赖或接口变更时说明迁移与回退办法。
+  specs:
+    - 以用户可观察的结果描述行为。每条需求至少有一个可验证的场景，覆盖相关失败条件。
+  tasks:
+    - 按依赖顺序拆分可独立验证的任务，注明测试或验收方法。
+
+operations:
+  apply:
+    guidance:
+      - 确认提案已经用户批准，阅读关联的验收说明。先写能复现问题的测试，再实现并验证。
+      - 完成并验证一项后再勾选该项。区分实际运行、静态检查和待测结果。
+  archive:
+    guidance:
+      - 核对任务、验收证据和待同步的规范，报告未完成项。归档后对全部变更和主规范执行严格校验。
+
+githubCopilot:
+  cloudAgent: false

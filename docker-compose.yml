@@ -1,0 +1,15 @@
+services:
+  exocortex:
+    build: .
+    ports:
+      - "3001:3000"  # Use 3001 to avoid conflict with local dev server
+    volumes:
+      - ./workspace:/home/exocortex/app/workspace
+    env_file:
+      - .env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
