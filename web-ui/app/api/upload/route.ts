@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
         // Ensure upload dir exists
         try {
             await mkdir(uploadDir, { recursive: true });
-        } catch (e) {
+        } catch {
             // Ignore if exists
         }
 

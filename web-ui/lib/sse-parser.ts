@@ -1,11 +1,11 @@
-import { StreamEvent } from "./types";
+import type { StreamEvent } from "./types";
 
 /**
  * Robust SSE parser that handles event types and data payloads.
  * Supports standard SSE format:
  * event: type
  * data: json_payload
- * 
+ *
  * (Empty line separator)
  */
 export async function* parseSSEStream(reader: ReadableStreamDefaultReader<Uint8Array>) {
@@ -32,7 +32,7 @@ export async function* parseSSEStream(reader: ReadableStreamDefaultReader<Uint8A
 
                 const lines = block.split(/\n/);
                 let eventType = "message"; // Default event type
-                let data: any = null;
+                let data: unknown = null;
 
                 for (const line of lines) {
                     if (line.startsWith("event:")) {
@@ -41,7 +41,7 @@ export async function* parseSSEStream(reader: ReadableStreamDefaultReader<Uint8A
                         const dataStr = line.substring(5).trim();
                         try {
                             data = JSON.parse(dataStr);
-                        } catch (e) {
+                        } catch {
                             // Fallback to plain text if JSON parsing fails
                             console.warn("SSE JSON parse failed, using plain text:", dataStr);
                             data = { content: dataStr };

@@ -38,7 +38,9 @@ export function MessageBubble({ message }: MessageBubbleProps) {
                         <ReactMarkdown
                             remarkPlugins={[remarkGfm]}
                             components={{
-                                code({ node, className, children, ...props }) {
+                                code({ className, children, ...props }) {
+                                    // The Markdown syntax node is not a DOM attribute.
+                                    delete props.node;
                                     const match = /language-(\w+)/.exec(className || '')
                                     return match ? (
                                         <div className="bg-black/50 rounded-md p-2 my-2 overflow-x-auto">

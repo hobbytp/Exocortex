@@ -65,7 +65,7 @@ export function FileUpload({ onUpload, isLoading }: FileUploadProps) {
                 className="shrink-0 rounded-full"
                 type="button"
                 disabled={isLoading || isUploading}
-                onClick={(e) => {
+                onClick={() => {
                     // Manually trigger file selection
                     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
                     if (input) input.click();

@@ -21,7 +21,6 @@ export interface ChatRequest {
     attachments?: Attachment[];
 }
 
-export interface StreamEvent {
-    type: "log" | "message" | "error";
-    data: any;
-}
+export type StreamEvent =
+    | { type: "message"; data: { content: string } }
+    | { type: "log" | "error"; data: string };

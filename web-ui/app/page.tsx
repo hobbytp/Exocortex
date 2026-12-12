@@ -57,7 +57,7 @@ export default function Home() {
       if (!response.body) throw new Error("No response body");
 
       const reader = response.body.getReader();
-      let assistantMessageId = (Date.now() + 1).toString();
+      const assistantMessageId = (Date.now() + 1).toString();
       let assistantContent = "";
 
       // Initial placeholder message
