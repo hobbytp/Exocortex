@@ -6,6 +6,8 @@ Windows 预览技能只调用扫描器，不发布交互删除入口。实际清
 
 `exo-wiki` 只读查询获准的冻结 Wiki 快照，仅支持 Codex 独占技能目录和逐次宿主授权（禁止共享 `.agents/skills`）。真实本地 Markdown Wiki 的离线快照冻结、独立 `CODEX_HOME` 接入与回退见[本地 Wiki 只读接入说明](wiki.md)，断网合成实验室验收见[`exo-wiki` 合成试验](../evals/scoped-wiki-lookup.md)。它不在下方的常规安装清单内，`exo-recall` 查空也不会触发它。
 
+要把选定的当前有效笔记或自拟草稿写入本地 Wiki，按[受控更新与回滚手册](wiki-update.md)预览查重结果，再确认写入。只有维护者手动运行 `wiki_update.py`。版本保存、只读快照刷新和 GitHub 备份各自另行授权。
+
 要保留页面和配图的原始字节，按[本地 Wiki 保存与恢复手册](wiki-versions.md)手动预览和确认。`wiki_versions.py` 仅由维护者在宿主运行，查询技能不会调用它。
 
 要将本地 Wiki 版本单向备份到 GitHub 或按提交恢复，按[GitHub 单向备份与恢复手册](wiki-github.md)在宿主手动运行 `adapters/wiki_github.py` 并先预览后确认。它强制显式区分个人与公司分级，不新增任何客户端技能，也不改动 `tools/exo/` 或原有 P1 本地裸库。

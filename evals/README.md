@@ -32,6 +32,8 @@ $photo = 'tools/id_photo/.venv/Scripts/python.exe'
 
 [GitHub 单向备份与恢复验收](github-wiki-backup.md)在离线环境用本地裸远端和内存元数据桩验证分仓隔离、全历史核查、快进推送、打包恢复，以及在 WSL 实验室重建独立只读快照按来源查回。不会访问真实 GitHub 仓库。
 
+[受控更新与回滚验收](curated-wiki-update.md)用合成笔记和自拟草稿验证脱敏、白名单查重、确认写入、外部备份及逐字节回滚。另行验证本地版本保存、本地裸远端推送和 WSL 快照按来源查回。
+
 `support.py` 根据测试目的创建多包、重复阅读项、缺章和错误引用。测试子进程的输入、输出及临时目录都在一次性目录。`fault_epub.py` 和 `fault_runner.py` 仅供这些测试注入错误。正常工具不读取测试开关。`test_unified.py` 对照高级命令的断言，再检查调用标识、实际退出码、JSON、正式文件及摘要。
 
 ## Windows 磁盘清理
