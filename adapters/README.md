@@ -8,6 +8,8 @@ Windows 预览技能只调用扫描器，不发布交互删除入口。实际清
 
 要保留页面和配图的原始字节，按[本地 Wiki 保存与恢复手册](wiki-versions.md)手动预览和确认。`wiki_versions.py` 仅由维护者在宿主运行，查询技能不会调用它。
 
+要将本地 Wiki 版本单向备份到 GitHub 或按提交恢复，按[GitHub 单向备份与恢复手册](wiki-github.md)在宿主手动运行 `adapters/wiki_github.py` 并先预览后确认。它强制显式区分个人与公司分级，不新增任何客户端技能，也不改动 `tools/exo/` 或原有 P1 本地裸库。
+
 ## 隔离预览
 
 从仓库根目录运行下面的 PowerShell。示例只在 Git 忽略的 `.exo-local/` 里创建新的测试配置，保留真实发现目录和个人配置。按调用需要准备对应工具的 uv 环境。

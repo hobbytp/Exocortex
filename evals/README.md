@@ -30,6 +30,8 @@ $photo = 'tools/id_photo/.venv/Scripts/python.exe'
 
 [本地 Wiki 版本验收](local-wiki-versioning.md)使用一次性 Git 库，覆盖独立确认、原始文件校验、并发写入和脱离源目录恢复。运行时需安装本机 Git。
 
+[GitHub 单向备份与恢复验收](github-wiki-backup.md)在离线环境用本地裸远端和内存元数据桩验证分仓隔离、全历史核查、快进推送、打包恢复，以及在 WSL 实验室重建独立只读快照按来源查回。不会访问真实 GitHub 仓库。
+
 `support.py` 根据测试目的创建多包、重复阅读项、缺章和错误引用。测试子进程的输入、输出及临时目录都在一次性目录。`fault_epub.py` 和 `fault_runner.py` 仅供这些测试注入错误。正常工具不读取测试开关。`test_unified.py` 对照高级命令的断言，再检查调用标识、实际退出码、JSON、正式文件及摘要。
 
 ## Windows 磁盘清理
