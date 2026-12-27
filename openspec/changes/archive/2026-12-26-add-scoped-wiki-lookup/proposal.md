@@ -24,5 +24,5 @@
 ## Impact
 
 - 计划影响 Codex 技能、临时安装校验、工具调用及隔离测试。沿用已有 GBrain 安装，核对本机版本和运行环境，不升级或迁移原库。无破坏性变更。
-- [原合成试点](../../add-wiki-method-handoff/proposal.md)只验证人工选页。[日常知识循环](../../add-daily-knowledge-loop/proposal.md)继续独立运行。此次不重启已暂停的客户端试验或改题名候选。
+- [原合成试点](../2026-12-27-add-wiki-method-handoff/proposal.md)只验证人工选页。[日常知识循环](../../add-daily-knowledge-loop/proposal.md)继续独立运行。此次不重启已暂停的客户端试验或改题名候选。
 - 真实库接入、远程推送、常驻服务和 Web UI 均在本次范围外。

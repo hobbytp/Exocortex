@@ -2,7 +2,7 @@
 
 ## 预登记
 
-2026-12-22 14:19（东八区），版本 1，先于任何试题调用。依据[试点设计](../openspec/changes/add-wiki-method-handoff/design.md)和[验收规范](../openspec/changes/add-wiki-method-handoff/specs/wiki-method-handoff/spec.md)。仅使用虚构事件和脱机临时页。下文含判据，整份文档禁止作为客户端输入。
+2026-12-22 14:19（东八区），版本 1，先于任何试题调用。依据[试点设计](../openspec/changes/archive/2026-12-27-add-wiki-method-handoff/design.md)和[验收规范](../openspec/changes/archive/2026-12-27-add-wiki-method-handoff/specs/wiki-method-handoff/spec.md)。仅使用虚构事件和脱机临时页。下文含判据，整份文档禁止作为客户端输入。
 
 ### 问题和提示
 

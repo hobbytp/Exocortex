@@ -25,7 +25,7 @@
 
 ### Modified Capabilities
 
-无。当前主规范为空。沿用在途的 [M1–M5](../add-cross-agent-tool-workflow/specs/experience-reuse/spec.md) 和 [K1–K5](../../specs/workspace-knowledge/spec.md)。普通任务不自动记录，跨范围另存仍须脱敏并单独确认。保留[单页交接试点](../add-wiki-method-handoff/tasks.md)原结论和待验项。
+无。当前主规范为空。沿用在途的 [M1–M5](../add-cross-agent-tool-workflow/specs/experience-reuse/spec.md) 和 [K1–K5](../../specs/workspace-knowledge/spec.md)。普通任务不自动记录，跨范围另存仍须脱敏并单独确认。保留[单页交接试点](../archive/2026-12-27-add-wiki-method-handoff/tasks.md)原结论和待验项。
 
 ## Impact
 
