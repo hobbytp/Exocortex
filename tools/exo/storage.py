@@ -1,6 +1,7 @@
 """Select the private store before resolving a project or touching any records."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import uuid
@@ -37,6 +38,18 @@ def directory_id(path: Path):
     if birth is not None:
         identity.append(birth)
     return identity
+
+
+def key(path: Path) -> str:
+    # Normalize local drive aliases by volume, preserving the spelling of real components.
+    value = path.as_posix()
+    if os.name == "nt" and len(path.drive) == 2:
+        value = f"volume-{path.stat().st_dev}/" + "/".join(path.parts[1:])
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def memory_binding(path: Path):
+    return dict(key=key(path), identity=directory_id(path))
 
 
 def separate_store(root: Path, selected: Path) -> Path:

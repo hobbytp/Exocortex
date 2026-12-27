@@ -1,6 +1,8 @@
 """Strict JSON contract for real subprocesses. Verification never retries a tool."""
 from __future__ import annotations
 
+import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -19,6 +21,11 @@ REQUIRED = {"run_id", "status", "exit_code", "output", "checks", "reason",
 
 class Unconfirmed(ValueError):
     """The caller may not infer whether the output was already committed."""
+
+
+class Arguments(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
 
 
 def valid_id(value: str) -> str:
@@ -70,9 +77,15 @@ def strict_json(raw: str):
     return data
 
 
-def emit(message, code):
+def write_message(message):
     payload = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    sys.stdout.buffer.write(payload.encode("utf-8") + b"\n")
+    data = payload.encode("utf-8") + b"\n"
+    if sys.stdout.buffer.write(data) != len(data):
+        raise BrokenPipeError()
+
+
+def emit(message, code):
+    write_message(message)
     raise SystemExit(code)
 
 
@@ -141,28 +154,140 @@ def check_references(msg):
     valid_id(row["id"])
 
 
-def check_memory_result(msg, tool):
+def _check_page(result, args):
+    from .history import PAGE_SIZE, WIDTH, brief
+    page, total, items = result["page"], result["total"], result["items"]
+    if (set(result) != {"scope", "root", "project_id", "verified", "page", "total", "items"}
+            or result["verified"] is not False or not _natural(total)
+            or not _count(page) or not _count(args["page"]) or page != args["page"]
+            or not isinstance(items, list)
+            or len(items) != min(PAGE_SIZE, max(0, total - (page - 1) * PAGE_SIZE))):
+        raise ValueError("invalid lookup page")
+    order = []
+    for item in items:
+        if (not isinstance(item, dict) or set(item) != {"topic", "source", "id", "time"}
+                or item["topic"] == WIDTH or not datetime.fromisoformat(item["time"]).tzinfo):
+            raise ValueError("invalid note metadata")
+        topic = brief(item["topic"], 100)
+        brief(item["source"], 180)
+        order.append((topic.casefold(), topic, valid_id(item["id"])))
+    if (order != sorted(order) or len({t for _, t, _ in order}) != len(order)
+            or len({uid for _, _, uid in order}) != len(order)):
+        raise ValueError("duplicate or unordered notes")
+
+
+def check_memory_result(msg, tool, argv, home, cwd):
+    from .memory import WIDTH, arguments, current_project, effective_args
+    from .scope import Store
     result, args = msg["result"], msg["effective_args"]
-    if (msg["exit_code"] != 0 or msg["output"] is not None or args["tool"] != tool
-            or result["scope"] not in ("personal", "project", "default", "none")
+    if (set(msg) != REQUIRED | {"result"} or msg["reason"] is not None
+            or msg["exit_code"] != 0 or msg["output"] is not None or args["tool"] != tool
+            or not isinstance(result, dict) or set(msg["checks"]) != {"reread"}
+            or msg["checks"]["reread"] is not (tool == "exo-learn")
+            or result["scope"] not in ("personal", "project", "shared", "default", "none")
+            or (args["scope"] != "visible" and result["scope"] != args["scope"])
             or result.get("topic") != args["topic"]):
         raise ValueError("invalid memory response")
-    if result["scope"] == "project":
+    request = None
+    lookup = args["action"] in ("search", "list")
+    if argv is not None:
+        request = arguments(Arguments(allow_abbrev=False, add_help=False), tool, argv)
+        if request.run_id != msg["run_id"] or args != effective_args(tool, request):
+            raise ValueError("memory request mismatch")
+    guarded = "project_id" in args
+    if guarded and (not request or not home or result["scope"] != "project"
+                    or args["project_id"] not in (None, result["project_id"])):
+        raise ValueError("missing or mismatched project request")
+    if result["scope"] == "shared":
+        from .worktree import shared_scope
+        if not request or not home or request.scope != "shared":
+            raise ValueError("missing explicit shared request")
+        with shared_scope(Store(Path(home)), cwd, request, verify=True) as book:
+            if any(result[k] != v for k, v in book.describe().items()):
+                raise ValueError("mismatched shared notebook")
+    elif result["scope"] == "project":
         valid_id(result["project_id"])
+        if not Path(result["root"]).is_absolute():
+            raise ValueError("missing project root")
+        if request and home:
+            store = Store(Path(home))
+            project = (current_project(store, request, cwd) if lookup or guarded else
+                       store.project(cwd, root=request.root, workspace=request.workspace))
+            if not project or any(result[k] != v for k, v in project.describe().items()):
+                raise ValueError("mismatched project binding")
+    elif result["root"] is not None or result["project_id"] is not None:
+        raise ValueError("unexpected project metadata")
+    if args["action"] in ("feedback", "withdraw-feedback", "review-feedback", "improve-feedback"):
+        from . import feedback
+        if not guarded:
+            raise ValueError("missing feedback request")
+        expected = feedback.confirm(project, request) if tool == "exo-learn" else feedback.review(project, request)
+        # Check field sets and JSON types too (True == 1 in Python).
+        if json.dumps(result, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("unconfirmed feedback")
+        return
+    if lookup:
+        if not request or tool != "exo-recall" or args["topic"] is not None:
+            raise ValueError("missing lookup request")
+        _check_page(result, args)
+        return
+    if guarded:
+        from .history import brief, read
+        # Compare the actual version and contents, not just their shape.
+        expected = read(project, brief(request.topic, 100)).describe()
+        current = expected["record"]
+        if not current or (tool == "exo-recall" and current["id"] != request.record_id):
+            raise ValueError("selected record is no longer current")
+        if tool == "exo-learn":
+            expected.update(change=current, reread=True)
+        if result != expected or result["verified"] is not False:
+            raise ValueError("unconfirmed project note")
     if tool == "exo-learn":
-        if (msg["checks"]["reread"] is not True or result["reread"] is not True
-                or result["scope"] != args["scope"]):
+        if result["reread"] is not True or result["scope"] != args["scope"]:
             raise ValueError("memory write not confirmed")
-        if args["action"] != "bind":
+        if args["action"] in ("join", "leave"):
+            if (args["scope"] != "shared" or set(result) != {"scope", "root", "project_id", "member", "reread"}
+                    or result["member"] is not (args["action"] == "join")):
+                raise ValueError("invalid membership confirmation")
+        elif args["action"] == "bind":
+            if args["scope"] != "project" or set(result) != {"scope", "root", "project_id", "reread"}:
+                raise ValueError("invalid binding")
+        else:
             entry = result["change"]
             valid_id(entry["id"])
             if (entry["topic"] != args["topic"] or entry["scope"] != args["scope"]
                     or entry["project_id"] != result["project_id"] or not entry["source"]
-                    or entry["value"] != result["value"]):
+                    or entry["value"] != result["value"]
+                    or entry["status"] != ("withdrawal" if args["action"] == "withdraw" else "active")
+                    or bool(entry["replaces"]) != (args["action"] != "save")
+                    or result["record"] != (None if args["action"] == "withdraw" else entry)):
                 raise ValueError("memory change mismatch")
+            if request:
+                value = request.value
+                if request.topic == WIDTH and value is not None:
+                    value = int(value)
+                if entry["value"] != value or entry["source"] != request.source:
+                    raise ValueError("saved content mismatch")
     else:
-        if result["verified"] is not False:
+        if args["action"] != "read" or result["verified"] is not False:
             raise ValueError("unsupported source verification")
+        if request and tool == "exo-recall" and request.history != ("history" in result) and result["scope"] in (
+                "project", "personal", "shared"):
+            raise ValueError("history request mismatch")
+        if "history" in result:
+            from .history import ABSENT, validate
+            rows = result["history"]
+            if result["version"] == ABSENT:
+                if rows != []:
+                    raise ValueError("unexpected history")
+            else:
+                if not re.fullmatch("[0-9a-f]{64}", result["version"]):
+                    raise ValueError("invalid history version")
+                validate(result["scope"], result["project_id"], result["topic"], rows)
+            active = [r for r in rows if r["status"] == "active"]
+            if (any(r["value"] != result["value"] for r in active)
+                    or result["record"] != (active[-1] if active else None)):
+                raise ValueError("current record disagrees with history")
         if tool in ("exo-review", "exo-improve"):
             if (result["read_only"] is not True or not result["current_checks"] or not result["unverified"]
                     or (tool == "exo-improve" and result["candidate"]["published"] is not False)):
@@ -170,8 +295,11 @@ def check_memory_result(msg, tool):
         if result["record"] is not None:
             record = result["record"]
             valid_id(record["id"])
-            if any(record[k] != result[k] for k in ("value", "topic", "scope", "project_id")):
+            if record["status"] != "active" or any(
+                    record[k] != result[k] for k in ("value", "topic", "scope", "project_id")):
                 raise ValueError("memory read mismatch")
+        elif result["scope"] != "default" and result["value"] is not None:
+            raise ValueError("value without a current record")
 
 
 def _natural(value):
@@ -260,7 +388,8 @@ def check_preview(msg, action="preview"):
         raise ValueError("inconsistent preview status")
 
 
-def check_result(expected, code, raw, *, installation=None, tool=None, action="preview"):
+def check_result(expected, code, raw, *, installation=None, tool=None, action="preview",
+                 argv=None, home=None, cwd=None, wiki_delivery=None):
     """Caller supplies its own id and the actual exit code, never recovered from JSON."""
     try:
         valid_id(expected)
@@ -272,18 +401,28 @@ def check_result(expected, code, raw, *, installation=None, tool=None, action="p
                 or (msg["effective_args"] is not None and not isinstance(msg["effective_args"], dict))):
             raise ValueError("missing fields or mismatched id, status or exit code")
         check_references(msg)
+        from .release import MEMORY_SKILLS, WIKI
+        if tool == WIKI:
+            from .wiki import check_receipt
+            verified = check_receipt(msg, installation, argv, home, cwd or Path.cwd())
+            if wiki_delivery is not None:
+                wiki_delivery(msg, *verified)
+            return msg
         if code == 1:
             if msg["output"] is not None or not msg["reason"] or not msg["checks"].get("stage"):
                 raise ValueError("inconsistent failure")
+            if tool in MEMORY_SKILLS and (set(msg) != REQUIRED or msg["effective_args"] is not None):
+                raise ValueError("invalid memory failure")
             if tool == CLEANUP and (set(msg) != REQUIRED or set(msg["checks"]) != {"stage"}
                                     or msg["effective_args"] is not None):
                 raise ValueError("invalid preview failure")
             return msg
         if installation is not None and any(not msg[k] or msg[k] != installation[k] for k in EVIDENCE):
             raise ValueError("release identity mismatch")
-        from .release import MEMORY_SKILLS
         if tool in MEMORY_SKILLS:
-            check_memory_result(msg, tool)
+            if "project_id" in msg["effective_args"] and installation is None:
+                raise ValueError("missing installation evidence")
+            check_memory_result(msg, tool, argv, home, cwd or Path.cwd())
             return msg
         if tool is not None and msg["effective_args"]["tool"] != tool:
             raise ValueError("tool name mismatch")

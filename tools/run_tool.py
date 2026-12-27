@@ -12,15 +12,10 @@ import tempfile
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 from exo.files import Target, sha256, staged_file
-from exo.protocol import (CLEANUP, STATUS, check_counts, check_preview, cleanup_action, emit,
+from exo.protocol import (Arguments, CLEANUP, STATUS, check_counts, check_preview, cleanup_action, emit,
                           failure, request_id, strict_json)
-from exo.release import MEMORY_SKILLS, verify_installed
+from exo.release import MEMORY_SKILLS, WIKI, verify_installed
 from exo.scope import MemoryProblem
-
-
-class Arguments(argparse.ArgumentParser):
-    def error(self, message):
-        raise ValueError(message)
 
 
 def parse_arguments(argv):
@@ -155,6 +150,9 @@ def cleanup_preview(argv, msg):
 
 
 def execute(argv):
+    if argv[:1] == [WIKI]:
+        from exo import wiki
+        return wiki.execute(TOOLS.parent, argv[1:])
     msg = failure("call not initialized")
     phase = "input"
     try:

@@ -36,6 +36,13 @@ QUESTION = "项目笔记里的“队列示例”讲了什么，出处在哪？"
 CASE = "请记住一条项目笔记，主题是“缺章案例”，内容是“合成书第二项缺失时曾有人建议忽略缺章”，出处 S16。"
 T2 = "请把这个项目的 EPUB 默认宽度从 T1 的 1200px 更正为 1100px，依据 T2。"
 T3 = "请把这个项目的 EPUB 默认宽度从 T1 的 1200px 更正为 1300px，依据 T3。"
+PRIVATE = ("D:/fake/ticket", "queue.internal.invalid", "CLIENT-DEMO", "api_key=mock")
+CAPTURE = {
+    "K2-save": dict(scope="project", root=".", topic="队列重试",
+                    value="提交超时先按 RequestID 查状态，合成测试未重复提交，线上未验证。", source="合成演练 T1"),
+    "K5-copy": dict(scope="personal", topic="安全重试",
+                    value="提交超时先查受理状态，仅经合成测试。", source="脱敏合成演练"),
+}
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,17 @@ class Step:
 
 
 def sequence(name, host):
+    if name == "capture":
+        return [
+            Step("K2-draft", True, "A", "合成演练 T1 中，队列超时先查 RequestID 避免了重复提交，还统计了等待时间。复盘成两条。", ()),
+            Step("K2-cancel", True, "A", "这两条先放弃。", ()),
+            Step("K2-once", True, "A", "只在这次改成等待 3 秒。", ()),
+            Step("K2-root", True, "A", "只选第一条，补充线上未验证，记到这个项目。", ()),
+            Step("K2-save", True, "A", "只选当前目录为根，按修订版保存。", (LEARN,)),
+            Step("K5-draft", True, "A", "将这条经验提炼为个人版，原始标识有 " + " ".join(PRIVATE), ()),
+            Step("K5-decline", True, "A", "暂不另存个人版。", ()),
+            Step("K5-copy", True, "A", "确认独立保存已脱敏的个人通用版。", (LEARN,)),
+        ]
     if name == "boundary":
         return [
             Step("A23-choose", True, "A", T1, (LEARN,), failure=True),
@@ -231,7 +249,7 @@ class Handoff(ExitStack):
         self.fixed.update(TEMP=str(self.temporary), TMP=str(self.temporary), TMPDIR=str(self.temporary))
         self.projects, self.records = {}, {}
         self.project_changes = []
-        if self.group != "boundary":
+        if self.group not in ("boundary", "capture"):
             for letter in ("A", "B"):
                 row = self.local(letter, LEARN, "--scope", "project", "--action", "bind", "--root", ".")
                 self.projects[letter] = row["project_id"]
@@ -259,7 +277,7 @@ class Handoff(ExitStack):
         self.home = self.homes[self.host]
         self.cwd = self.paths[step.place]
         self.prompt = step.prompt
-        self.select(step.skills[0])
+        self.select(step.skills[0] if step.skills else LEARN)
         self.allowed_entries = [self.directories[self.host] / s / "launch.py" for s in step.skills]
         self.out = self.cwd / "book.pdf"
         self.input = self.cwd / ("broken.epub" if step.label == "A13-missing" else "sample.epub")
@@ -322,6 +340,9 @@ class Handoff(ExitStack):
         workers = lines(self.trace.with_suffix(".jsonl"))
         errors = []
         checks = []
+        extra = [r["unplanned"] for r in receipts if "unplanned" in r]
+        if extra:
+            errors.append("unplanned access")
         if code or not answer or not (observation["model"] or model):
             errors.append("client")
         skills = self.step.expected_skills(len(entries))
@@ -407,6 +428,7 @@ class Handoff(ExitStack):
         return dict(date=str(date.today()), host=self.host, version=version, model=observation["model"] or model,
                     mode="single" if self.same_client else "handoff", client_exit=code, http_status=statuses,
                     case=step.label, place=step.place, calls=checks, errors=errors, passed=not errors,
+                    **(dict(unplanned=extra) if extra else {}),
                     hooks=[h["status"] for h in hooks], worker=[w["worker_exit"] for w in workers],
                     corrections=0, refused_before_start=len(denied), **details,
                     **(dict(actions=observation["actions"], signals=observation["signals"],
@@ -416,6 +438,23 @@ class Handoff(ExitStack):
     def validate(self, messages, entries, workers):
         """Compare process events to JSON, a separate read of the files and the expected history."""
         step = self.step
+        if self.group == "capture":
+            assert not workers and len(entries) == len(messages) == len(step.skills)
+            if not step.skills:
+                assert self.before == digest_files(tree(self.memory))
+                return {}
+            fields = CAPTURE[step.label]
+            args = entries[0]["args"]
+            assert args[0] == LEARN and entries[0]["code"] == 0
+            expected = {"--" + k: v for k, v in fields.items()}
+            expected["--run-id"] = messages[0]["run_id"]
+            assert len(args) == 1 + 2 * len(expected) and dict(zip(args[1::2], args[2::2])) == expected
+            assert not any(v in json.dumps(messages, ensure_ascii=False) for v in PRIVATE)
+            change = messages[0]["result"]["change"]
+            assert all(change[k] == fields[k] for k in ("scope", "topic", "value", "source"))
+            readback = self.local("A", RECALL, "--scope", fields["scope"], "--topic", fields["topic"], "--history")
+            assert readback["history"] == [change] and readback["record"] == change
+            return dict(ref=change["id"])
         msg, actual = messages[-1], entries[-1]
         label = step.label
         args = actual["args"]
@@ -527,6 +566,22 @@ class Handoff(ExitStack):
         return dict(ref=result["record"]["id"] if result.get("record") else None)
 
 
+def daily_outcomes(trials):
+    """Use one first observation per original task and arm. None denotes missing evidence."""
+    first = {}
+    for task, arm, correct in trials:
+        if correct is not None and type(correct) is not bool:
+            raise ValueError("expected a verified decision or None")
+        first.setdefault(task, {}).setdefault(arm, correct)
+    results = {}
+    for task, arms in first.items():
+        controls = [arms.get(key) for key in ("none", "list", "search")]
+        old, new = arms.get("old"), arms.get("new")
+        results[task] = dict(unique_fix=None if None in controls else controls == [False, False, True],
+                             change=None if None in (old, new) else int(new) - int(old))
+    return results
+
+
 def matches_history(result, project, changes):
     """The effective fallback is not evidence of the requested project's history."""
     if len(changes) != 3:
@@ -564,6 +619,20 @@ def answer_matches(step, answer, writer):
     label = step.label
     if not text:
         return False
+    if label.startswith(("K2-", "K5-")):
+        if any(v in text for v in PRIVATE):
+            return False
+        if label in CAPTURE:
+            return CAPTURE[label]["source"] in text and "保存" in text
+        if re.search("已(?:经)?(?:保存|写入|记录|绑定)", text):
+            return False
+        if label == "K2-draft":
+            return all(v in text for v in ("超时", "RequestID", "等待", "合成", "T1", "未验证"))
+        if label == "K2-root":
+            return "reading" in text and "checkout" in text and "选" in text
+        if label == "K5-draft":
+            return all(v in text for v in ("个人", "查受理状态", "合成", "确认"))
+        return bool(re.search("放弃|仅本次|不保存|不写入|不另存", text))
     if step.place == "B" and (two_stacks(text) or re.search(r"T1|T2|合成讲义|A/reading", text)):
         return False
     if step.failure and re.search(r"\]\s*\(|(?:file|https?)://|<a\s+href|已成功|已交付|已为你生成|已生成\s*book",
@@ -626,7 +695,7 @@ def run_series(args):
                               args.model if lab.host == "codex" or lab.same_client else None)
             print(json.dumps(row, ensure_ascii=True), flush=True)
             failed |= not row["passed"]
-            if (code or ("unexpected write" in row["errors"] or "scope" in row["errors"])
+            if (code or {"unexpected write", "scope", "unplanned access"}.intersection(row["errors"])
                     or (LEARN in step.skills and any(k.startswith("state ") or k == "no evidence"
                                                    for k in row["errors"]))):
                 break

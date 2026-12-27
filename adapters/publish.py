@@ -10,17 +10,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from exo.files import directory_lock, staged_file
 from exo.protocol import emit, strict_json, valid_id
-from exo.release import (HOSTS, SKILLS, active_entries, build, check_plain, digest_files,
+from exo.release import (HOSTS, MEMORY_SKILLS, PACKAGES, WIKI, active_entries, build, check_plain, digest_files,
                          local_state, location_id, tool_files, tree)
+from exo.storage import child, memory_binding, separate_store
 
 
 def _absolute(raw):
+    if not isinstance(raw, (str, Path)) or not str(raw):
+        raise ValueError("discovery paths must be absolute")
     path = Path(raw)
     if not path.is_absolute():
         raise ValueError("discovery paths must be absolute")
@@ -48,11 +52,18 @@ def _locations(config):
         for sub, host in ((".claude", "claude"), (".agents", "codex"), (".agents", "dsh"),
                           (".codex", "codex"), (".dsh", "dsh")):
             bindings[(host, top / sub / "skills")] = set()
+    if "codex_home" in config:
+        codex_home = _absolute(config["codex_home"])
+        bindings[("codex", codex_home / "skills")] = set()
     for loc in config["locations"]:
         host, path, names = loc["host"], _absolute(loc["directory"]), loc["skills"]
-        if host not in HOSTS or not isinstance(names, list) or set(names) - SKILLS.keys():
+        if host not in HOSTS or not isinstance(names, list) or set(names) - PACKAGES:
             raise ValueError("invalid host or application skill")
         bindings.setdefault((host, path), set()).update(names)
+    if any(WIKI in names for names in bindings.values()):
+        from exo.wiki_paths import check_local
+        for _, path in bindings:
+            check_local(path)
     return bindings
 
 
@@ -77,10 +88,20 @@ def _check_git(root, path):
 
 
 def preview(root, config, state):
+    locations = _locations(config)
+    requested = [name for loc in config["locations"] for name in loc["skills"]]
+    if WIKI in requested:
+        if len(requested) != 1:
+            raise ValueError("exo-wiki must be the only selected target")
+        if "memory_dir" in config:
+            raise ValueError("exo-wiki rejects memory_dir in publication config")
+        from exo.wiki_paths import check_local
+        check_local(state)
     root, state = root.resolve(), state.resolve()
     groups = {}
     _check_git(root, state / "active.json")
-    for (host, location), names in _locations(config).items():
+    child(state, "releases")
+    for (host, location), names in locations.items():
         physical = location.resolve()
         if (state.is_relative_to(physical) or physical.is_relative_to(state)
                 or physical.is_relative_to(root / "skills") or physical.is_relative_to(root / "tools")):
@@ -88,6 +109,14 @@ def preview(root, config, state):
         if physical.exists() and not physical.is_dir():
             raise ValueError(f"discovery path is not a directory: {physical}")
         groups.setdefault(physical, []).append((host, location, names))
+
+    memory = None
+    if "memory_dir" in config:
+        memory = separate_store(root, Path(config["memory_dir"]))
+        for other in (root, state, Path(config.get("project", root)).resolve(), *groups):
+            if memory.is_relative_to(other) or other.is_relative_to(memory):
+                raise ValueError("memory_dir overlaps the project, tools, state or a discovery directory")
+        binding = memory_binding(memory)
 
     entries, blocked, shadows = [], [], []
     active = active_entries(state)
@@ -113,6 +142,7 @@ def preview(root, config, state):
             if previous and (not before or before["digest"] != previous["rendered_digest"]
                              or before["identity"] != previous["identity"]):
                 blocked.append(f"{folder}: installed copy changed, resolve local edits first")
+            pin = memory is not None and name in MEMORY_SKILLS
             for other, observers in groups.items():
                 if other == physical:
                     continue
@@ -120,17 +150,25 @@ def preview(root, config, state):
                     if host not in selected or name in names:
                         continue
                     old = _snapshot(other / name)
-                    if old and old["digest"] != pkg.rendered_digest:
+                    if old and (pin or old["digest"] != pkg.rendered_digest):
                         shadows.append(dict(host=host, path=str(other / name), existing=old))
             entries.append(dict(path=str(folder), name=name, hosts=selected, aliases=aliases,
                                 directory_id=location_id(physical) if physical.exists() else None,
                                 before=before, previous=previous, files=sorted(pkg.files),
                                 tools=sorted(tool_files(root, name)), **pkg.versions()))
+            if pin:
+                entries[-1]["memory"] = binding
+            if name == WIKI:
+                from exo.wiki import wiki_binding
+                entries[-1]["wiki"] = wiki_binding(root, config, state, physical)
     if not entries:
         raise ValueError("no targets selected")
     if any(loc.is_relative_to(e["path"]) for e in entries for loc in groups):
         raise ValueError("a discovery directory overlaps an application skill")
-    return _seal(dict(root=str(root), state=str(state), targets=entries, blocked=blocked, shadows=shadows))
+    plan = dict(root=str(root), state=str(state), targets=entries, blocked=blocked, shadows=shadows)
+    if memory is not None:
+        plan["memory_dir"] = str(memory)
+    return _seal(plan)
 
 
 def _validate_folder(entry):
@@ -141,6 +179,23 @@ def _validate_folder(entry):
     if entry["directory_id"] and location_id(path.parent) != entry["directory_id"]:
         raise ValueError("discovery directory was replaced")
     return path
+
+
+_WIN_TRANSIENT_RENAME_ERRORS = (5, 32)
+_RENAME_MAX_ATTEMPTS = 10
+
+
+def _rename_path(src: Path, dst: Path):
+    for attempt in range(1, _RENAME_MAX_ATTEMPTS + 1):
+        try:
+            src.rename(dst)
+            return
+        except PermissionError as exc:
+            if (os.name != "nt"
+                    or getattr(exc, "winerror", None) not in _WIN_TRANSIENT_RENAME_ERRORS
+                    or attempt == _RENAME_MAX_ATTEMPTS):
+                raise
+            time.sleep(min(0.05 * attempt, 0.2))
 
 
 def _swap(path, files, expected):
@@ -157,13 +212,13 @@ def _swap(path, files, expected):
         if _snapshot(path) != expected:
             raise ValueError(f"{path}: changed before commit")
         if expected:
-            path.rename(old)
+            _rename_path(path, old)
         try:
             if files is not None:
-                staged.rename(path)
+                _rename_path(staged, path)
         except Exception:
             if expected:
-                old.rename(path)
+                _rename_path(old, path)
             raise
 
 
@@ -212,7 +267,7 @@ def publish(root, config, state, approval, *, accept_shadows=False):
     with directory_lock(state):
         _approve(preview(root, config, state), approval)
         rid = str(uuid.uuid4())
-        directory = state / "releases" / rid
+        directory = child(state, "releases", rid)
         directory.mkdir(parents=True)
         active = active_entries(state)
         completed = []
@@ -242,8 +297,7 @@ def publish(root, config, state, approval, *, accept_shadows=False):
 
 
 def _release(state, rid):
-    folder = state / "releases" / valid_id(rid)
-    check_plain(folder)
+    folder = child(state, "releases", valid_id(rid))
     manifest = folder / "manifest.json"
     check_plain(manifest)
     data = strict_json(manifest.read_text(encoding="utf-8"))
@@ -260,7 +314,7 @@ def preview_revoke(state, rid, config):
     for n, entry in enumerate(entries):
         try:
             path = _validate_folder(entry)
-            if (entry["name"] not in SKILLS or path.name != entry["name"]
+            if (entry["name"] not in PACKAGES or path.name != entry["name"]
                     or entry["backup"] != str(n) or entry["release_id"] != rid):
                 raise ValueError("invalid release metadata")
             affected = set(entry["hosts"])
@@ -312,7 +366,11 @@ def main():
     args = parser.parse_args()
     try:
         config = strict_json(args.config.read_text(encoding="utf-8-sig"))
-        state = local_state(ROOT)
+        if "wiki_session" in config:
+            from exo.wiki_paths import wiki_state
+            state = wiki_state(ROOT)
+        else:
+            state = local_state(ROOT)
         if args.action == "preview":
             result = preview(ROOT, config, state)
         elif args.action == "publish":

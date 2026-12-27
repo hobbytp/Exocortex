@@ -16,6 +16,7 @@ from .storage import child
 
 WIDTH = "epub-to-pdf.width_px"
 ABSENT = "absent"
+PAGE_SIZE = 10
 FIELDS = {"id", "type", "scope", "project_id", "topic", "value", "source", "time", "status", "replaces"}
 
 
@@ -36,13 +37,13 @@ def value_for(topic, value):
     return value
 
 
-def validate(scope, topic, rows):
+def validate(scope, project_id, topic, rows):
     if not isinstance(rows, list) or not rows:
         raise ValueError("空的主题历史")
     previous, seen = {}, set()
     for row in rows:
         if (not isinstance(row, dict) or set(row) != FIELDS or row["topic"] != topic
-                or row["scope"] != scope.name or row["project_id"] != scope.project_id
+                or row["scope"] != scope or row["project_id"] != project_id
                 or valid_id(row["id"]) in seen or not isinstance(row["replaces"], list)
                 or not isinstance(row["time"], str) or not datetime.fromisoformat(row["time"]).tzinfo):
             raise ValueError("记录字段、范围或时间不一致")
@@ -98,6 +99,18 @@ class History:
         return result
 
 
+def _decode(scope, topic, raw):
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    start, end = f"# {topic}\n\n```json\n", "\n```\n"
+    if not text.startswith(start) or not text.endswith(end):
+        raise ValueError("Markdown 格式有误")
+    parsed = strict_json(text[len(start):-len(end)])
+    if set(parsed) != {"records"}:
+        raise ValueError("历史格式有误")
+    validate(scope.name, scope.project_id, topic, parsed["records"])
+    return History(scope, topic, hashlib.sha256(raw).hexdigest(), parsed["records"])
+
+
 def read(scope: Scope, topic: str) -> History:
     try:
         path = child(scope.directory(topic), "history.md")
@@ -105,18 +118,37 @@ def read(scope: Scope, topic: str) -> History:
             raw = path.read_bytes()
         except FileNotFoundError:
             return History(scope, topic, ABSENT, [])
-        text = raw.decode("utf-8").replace("\r\n", "\n")
-        start, end = f"# {topic}\n\n```json\n", "\n```\n"
-        if not text.startswith(start) or not text.endswith(end):
-            raise ValueError("Markdown 格式有误")
-        parsed = strict_json(text[len(start):-len(end)])
-        if set(parsed) != {"records"}:
-            raise ValueError("历史格式有误")
-        validate(scope, topic, parsed["records"])
-        return History(scope, topic, hashlib.sha256(raw).hexdigest(), parsed["records"])
+        return _decode(scope, topic, raw)
     except (OSError, TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise MemoryProblem(f"{scope.name} 范围的记录损坏、值非法或不可读，请核对后再用。",
                             scope=scope.name) from exc
+
+
+def read_folder(scope, base, name):
+    raw = child(base, name, "history.md").read_bytes()
+    topic = brief(raw.partition(b"\n")[0].decode("utf-8").rstrip("\r").removeprefix("# "), 100)
+    if hashlib.sha256(topic.encode("utf-8")).hexdigest() != name:
+        raise ValueError("主题目录与题名不符")
+    return _decode(scope, topic, raw)
+
+
+def find_notes(scope: Scope, search, page):
+    needle = search.casefold() if search is not None else ""
+    items = []
+    try:
+        base = scope.topics()
+        for folder in base.iterdir() if base.exists() else ():
+            history = read_folder(scope, base, folder.name)
+            topic, row = history.topic, history.current()
+            if row and row["type"] == "note" and (needle in topic.casefold() or needle in row["value"].casefold()):
+                items.append({k: row[k] for k in ("topic", "source", "id", "time")})
+        scope.topics()
+    except (OSError, TypeError, ValueError, OverflowError, RecursionError) as exc:
+        # Conflicting values and partial hits must never escape a metadata-only query.
+        raise MemoryProblem(f"{scope.name} 范围的记录损坏、冲突或不可读，请核对。", scope=scope.name) from exc
+    items.sort(key=lambda item: (item["topic"].casefold(), item["topic"], item["id"]))
+    start = (page - 1) * PAGE_SIZE
+    return dict(**scope.describe(), verified=False, page=page, total=len(items), items=items[start:start + PAGE_SIZE])
 
 
 def save(scope: Scope, topic, action, value, source, version):
@@ -145,7 +177,7 @@ def save(scope: Scope, topic, action, value, source, version):
                       type="withdrawal" if withdrawing else ("preference" if topic == WIDTH else "note"),
                       status="withdrawal" if withdrawing else "active", replaces=[r["id"] for r in active])
         rows = [*current.rows, record]
-        validate(scope, topic, rows)
+        validate(scope.name, scope.project_id, topic, rows)
         data = encode(topic, rows)
         dest = child(directory, "history.md")
         with staged_file(dest) as tmp:

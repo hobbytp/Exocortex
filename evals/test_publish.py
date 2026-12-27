@@ -1,6 +1,7 @@
 """A07/A08/A21. Never discover or deploy to the actual home directory."""
 from copy import deepcopy
 import json
+import os
 import sys
 from unittest.mock import patch
 import unittest
@@ -11,7 +12,7 @@ from test_packages import sandbox_source
 
 sys.path.insert(0, str(ROOT))
 from adapters import publish as installer
-from exo.release import tree, active_entry
+from exo.release import tree, active_entry, verify_installed
 
 
 EPUB = "epub-to-pdf"
@@ -67,6 +68,99 @@ class Deployment(Case):
         self.assertFalse(self.state.exists())
         self.assertFalse(self.claude.exists())
         self.assertFalse(self.codex.exists())
+
+    def test_daily_four_skills_isolated_preview_and_rollback(self):
+        names = ("exo-recall", "exo-learn", "exo-review", "exo-improve")
+        memory = self.folder / "memory"
+        memory.mkdir()
+        self.config["memory_dir"] = str(memory)
+        self.locations[:] = [location("codex", self.codex, EPUB)]
+        self.apply()
+        existing = tree(self.codex)
+        version = self.preview()["targets"][0]["tool_version"]
+        self.locations[:] = [location("codex", self.shared, *names)]
+        self.assertIn("dsh", str(self.preview()["blocked"]))
+        self.locations[:] = [location("codex", self.codex, *names),
+                             location("claude", self.home / ".claude/skills", *names)]
+        original = self.preview()
+        self.assertEqual(len(original["targets"]), 8)
+        for target in original["targets"]:
+            self.assertIn("memory", target, target["name"])
+            self.assertEqual(target["memory"], original["targets"][0]["memory"])
+        module = self.root / "tools/exo/feedback.py"
+        source = module.read_bytes()
+        module.write_bytes(source + b"\n# synthetic revision\n")
+        changed = self.preview()
+        self.assertTrue(all(t["tool_version"] != old["tool_version"]
+                            for t, old in zip(changed["targets"], original["targets"])))
+        self.assertNotEqual(installer.preview(self.root, dict(self.config, locations=[
+            location("codex", self.codex, EPUB)]), self.state)["targets"][0]["tool_version"], version)
+        with self.assertRaises(ValueError):
+            installer.publish(self.root, self.config, self.state, original["approval"])
+        module.write_bytes(source)
+        release = self.apply()
+        self.assertEqual(len(release["installed"]), 8)
+        wrong = self.folder / "other-memory"
+        wrong.mkdir()
+        with patch.dict(os.environ, EXOCORTEX_STATE_DIR=str(self.state), EXOCORTEX_MEMORY_DIR=str(wrong)):
+            for name in names:
+                with self.assertRaisesRegex(ValueError, "EXOCORTEX_MEMORY_DIR"):
+                    verify_installed(self.root, name, self.codex / name)
+        self.assertFalse(self.undo(release["release_id"])["conflicts"])
+        self.assertEqual(tree(self.codex), existing)
+        self.assertFalse(list(memory.iterdir()))
+
+    def test_K1_pin_approval_and_restore_previous_store(self):
+        first, other = self.folder / "first", self.folder / "other"
+        first.mkdir()
+        other.mkdir()
+        self.locations[:] = [location("codex", self.codex, "exo-learn", "exo-recall")]
+        self.config["memory_dir"] = str(first)
+        plan = self.preview()
+        self.assertEqual(plan["memory_dir"], str(first))
+        binding = plan["targets"][0]["memory"]
+        self.assertEqual(len(binding["key"]), 64)
+        self.assertTrue(binding["identity"])
+        self.apply()
+        self.config["memory_dir"] = str(other)
+        token = self.preview()["approval"]
+        other.rename(self.folder / "retired")
+        other.mkdir()
+        for path in (other, first):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "stale"):
+                installer.publish(self.root, dict(self.config, memory_dir=str(path)), self.state, token)
+        second = self.apply()
+        target = self.codex / "exo-learn"
+        self.assertNotEqual(active_entry(self.state, target)["memory"], binding)
+        edited = self.codex / "exo-recall" / "SKILL.md"
+        edited.write_bytes(b"hand edited")
+        self.assertEqual(len(self.undo(second["release_id"])["conflicts"]), 1)
+        self.assertEqual(active_entry(self.state, target)["memory"], binding)
+        self.assertEqual(edited.read_bytes(), b"hand edited")
+        self.assertEqual([*first.iterdir(), *other.iterdir()], [])
+
+    def test_K1_memory_overlap_and_personal_shadow(self):
+        self.locations[:] = [location("codex", self.shared, "exo-recall")]
+        memory = self.folder / "memory"
+        memory.mkdir()
+        self.config["memory_dir"] = str(memory)
+        self.assertIn("dsh", str(self.preview()["blocked"]))
+        self.locations[:] = [location("codex", self.codex, "exo-recall")]
+        project = self.root / ".codex/skills/exo-recall"
+        create_old(project)
+        self.assertEqual(self.preview()["shadows"][0]["path"], str(project))
+        with self.assertRaises(ValueError):
+            self.apply()
+        for path in (self.state / "store", self.shared / "store", self.root / "knowledge/local",
+                     self.root / "tools/private", self.home, self.folder):
+            path.mkdir(parents=True, exist_ok=True)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                installer.preview(self.root, dict(self.config, memory_dir=str(path)), self.state)
+        alias = self.folder / "alias"
+        junction(self.shared, alias)
+        for path in ("relative", self.folder / "missing", alias):
+            with self.subTest(path=path), self.assertRaises((ValueError, OSError)):
+                installer.preview(self.root, dict(self.config, memory_dir=str(path)), self.state)
 
     def test_A07_A21_shared_content_and_approval(self):
         self.locations[:] = [location("codex", self.shared, EPUB)]

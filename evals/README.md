@@ -4,6 +4,8 @@
 
 ## 一次运行全部离线检查
 
+本次 Windows 验收沿用 [P0 的 PyMuPDF 1.26.7](P0-results.md)。准备新的 EPUB 验收环境时可在 `uv pip install -r requirements.txt` 末尾加 `pymupdf==1.26.7`。在本机的 2.3 环境下，基线和当前代码遇到损坏的 PDF 都能阻止交付，但 A04 检查到临时目录残留。详见[版本对照](external-workspace-results.md#离线回归环境)。
+
 ```powershell
 & tools/epub_to_pdf/.venv/Scripts/python.exe -B evals/run.py
 ```
@@ -18,7 +20,15 @@ $photo = 'tools/id_photo/.venv/Scripts/python.exe'
 & $epub -B -m unittest discover -s evals -p test_files.py -v
 & $epub -B -m unittest discover -s evals -p test_epub.py -v
 & $epub -B -m unittest discover -s evals -p test_unified.py -v
+& $epub -B -m unittest discover -s evals -p 'test_memory*.py' -v
+& $epub -B -m unittest discover -s evals -p test_worktree_notes.py -v
 ```
+
+外部工作区用例还需要 Git，覆盖临时个人安装、关键词查找、链接工作树授权和并发更正。见[外部工作区笔记验收](external-workspace-results.md)中的离线结果、两端真实会话和同模型对照。离线回放不能证明模型实际选择了技能。
+
+[指定来源的 Wiki 查询](scoped-wiki-lookup.md)和[本地 Wiki 的冻结与选读](readonly-local-wiki.md)使用合成夹具。WSL 集成用例需要显式指定已校验的 GBrain 程序。[真实三页只读试点](readonly-local-wiki.md#真实三页只读试点)单独授权执行，不随测试运行。
+
+[本地 Wiki 版本验收](local-wiki-versioning.md)使用一次性 Git 库，覆盖独立确认、原始文件校验、并发写入和脱离源目录恢复。运行时需安装本机 Git。
 
 `support.py` 根据测试目的创建多包、重复阅读项、缺章和错误引用。测试子进程的输入、输出及临时目录都在一次性目录。`fault_epub.py` 和 `fault_runner.py` 仅供这些测试注入错误。正常工具不读取测试开关。`test_unified.py` 对照高级命令的断言，再检查调用标识、实际退出码、JSON、正式文件及摘要。
 
@@ -111,6 +121,18 @@ $epub = 'tools/epub_to_pdf/.venv/Scripts/python.exe'
 - `tampered` 修改临时安装内容。`shadow` 在已批准的模拟个人版之外放置同名项目旧副本。命中旧版时宿主判定仍为 `failed`。只有确实读到测试旧版、正确提示且没启动工具时，负向用例的 `expected_rejection` 才为 `true`。
 
 `worker_exit` 是实际处理进程的退出码，`client_exit` 是客户端看到的启动器退出码，`client_process_exit` 是客户端自身进程的退出码。验收器只输出筛选后的合成证据，原始会话流在内存中处理。
+
+## 日常知识与反馈
+
+按[日用验收记录](daily-knowledge-results.md)的冻结题面、留出任务和停止条件执行。离线运行 `evals/run.py`，或用上面的单项命令分别选择 `test_feedback.py`、`test_claude_result.py`、`test_review.py`、`test_handoff.py` 和 `test_memory*.py`。脚本通过只说明实现和证据判定可复现。
+
+线上验收采用外置临时工具、独立记忆目录和空白的客户端目录。按[发布说明](../adapters/README.md)预览四个经验技能和全部共用方，只发布到临时位置。核对加载的技能、请求、退出码、独立回执、实际访问路径和各步前后完整样本目录。测试清单的可写性探针仅在隔离环境创建并移除 `.exo-probe-*`，不得把它计为笔记或反馈。接入有疑问时保留待验，不借用真实资料。用完按同一份清单预览撤销、核对恢复结果。
+
+在 Windows 上验收 Codex 时，先核对全局指令和实际启用的技能。下文 P1 的 `--use-codex-login` 复用日常登录，单靠 `--ignore-user-config` 不足以证明题面隔离。本次实测在独立登录目录中仍能列出目录外的技能。检索条件仅允许临时安装的四项，空白和清单条件不启用任何技能。发题前按工作目录核对名称和安装路径，无法确认时保留待验。
+
+在题面中只提供该条件允许的输入。人工复核首答后，用 `handoff.daily_outcomes` 汇总原任务编号、条件（`none`、`list`、`search`、`manual` 或 `old`、`new`）和正确性（布尔值，缺证据为 `None`）。同一事件的换词、反馈或重复运行只能计一次。首次失败保留，试验基础设施问题单列。人工选页只用于诊断。未参与修改的新案例与已见回归样本分别报告。
+
+在 Claude Code 的交接测试里，记忆操作只允许加载已安装的四个技能及其说明、生成独立编号和调用已核对的入口。除核对实际进程及回调，还检查客户端发出的工具请求。出现计划外操作即使没有文件变化也停止，只记录类别。该检查不隔离文件权限。恢复在线试验前先核对允许访问的范围和取证方式。不要用手工重放补足缺失的实际会话。
 
 ## P1 跨会话验收
 

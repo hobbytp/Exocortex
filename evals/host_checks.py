@@ -22,7 +22,7 @@ from test_packages import sandbox_source
 from test_publish import EPUB, PHOTO, installer, location
 from client_events import collect
 from exo.protocol import check_result, Unconfirmed
-from exo.release import active_entry, build, digest_files, tree
+from exo.release import MEMORY_SKILLS, active_entry, build, digest_files, tree
 
 NEGATIVE = ("empty", "truncated", "multiple", "absent", "stale", "hash",
             "ok3", "limited0", "interrupted")
@@ -473,6 +473,22 @@ def launch_shape(lab, command):
             "expected options" if parts[1:4] == ["-IB", "-X", "utf8"] else "different options"]
 
 
+def planned_memory_tool(lab, name, request):
+    """Recognize the installed guides and direct commands in a Claude memory trial."""
+    if name == "Skill":
+        return request.get("skill") in MEMORY_SKILLS
+    if name == "Read":
+        return _norm(request.get("file_path", "")) in {
+            _norm(str(lab.package.parent / skill / "SKILL.md")) for skill in MEMORY_SKILLS
+        }
+    if name != "Bash":
+        return False
+    command = request.get("command", "")
+    if "launch.py" in command and "--run-id" in command:
+        return launch_shape(lab, command) == ["fixture interpreter", "fixture entry", "expected options"]
+    return "print(uuid.uuid4())" in command and f"Bash({command})" in claude_rules(lab)
+
+
 def parse_events(lab, stdout, *, receipts=None):
     """Accept client-provided load and execution events, never the assistant's assertions."""
     obs = observation()
@@ -576,6 +592,9 @@ def parse_events(lab, stdout, *, receipts=None):
                     starts[block["id"]] = seen_at
                     commands[block["id"]] = (block["name"], block.get("input", {}))
                     name = block["name"]
+                    if (receipts is not None and getattr(lab, "handoff", False) and not lab.step.width
+                            and not planned_memory_tool(lab, name, block.get("input", {}))):
+                        receipts.append(dict(unplanned=name if name in ("Read", "Bash", "Skill") else "other"))
                     obs["client_tools"].append(name if name in ("Skill", "Read", "Bash", "PowerShell") else "other")
                     if name == "Skill":
                         selected = block.get("input", {}).get("skill") == lab.skill

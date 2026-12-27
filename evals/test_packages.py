@@ -30,6 +30,23 @@ def sandbox_source(directory):
 
 
 class Packages(Case):
+    def test_D1_D2_project_choice_and_counterexample(self):
+        for host in ("codex", "claude"):
+            guide = build(ROOT, "exo-recall", host).files["SKILL.md"].decode()
+            for part in ("本次任务", "换词", "翻页", "切换项目", "取消", "用户选定", "--project-id",
+                         "--record-id", "题名和出处", "相反条件", "本次核验", "不执行",
+                         "不另行读取工作区文件", "不猜测项目或讲义约定"):
+                self.assertIn(part, guide)
+
+    def test_F1_F2_F3_feedback_instructions(self):
+        for host in ("codex", "claude"):
+            learn = build(ROOT, "exo-learn", host).files["SKILL.md"].decode()
+            review = build(ROOT, "exo-review", host).files["SKILL.md"].decode()
+            for marker in ("--event-id", "--project-id", "withdraw-feedback", "未找到", "禁止重试"):
+                self.assertIn(marker, learn)
+            for marker in ("--feedback", "--event-id", "14", "UTC", "原列表", "主动报告"):
+                self.assertIn(marker, review)
+
     def test_A16_lookup_distinguishes_review_from_improvement_before_running(self):
         for host in HOSTS:
             with self.subTest(host=host):

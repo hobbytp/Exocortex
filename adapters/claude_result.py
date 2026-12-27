@@ -27,7 +27,7 @@ def launcher_in(command, cwd):
         argv = args[index + 1:]
         uid = request_id(argv)
         action = cleanup_action(argv, uid) if script.parent.name == CLEANUP else None
-        return script.parent, uid, action
+        return script.parent, uid, action, argv
     return None
 
 
@@ -39,10 +39,11 @@ def inspect_event(event, root):
     if "launch.py" not in command or "--run-id" not in command:
         return None
     try:
-        call = launcher_in(command, event.get("cwd", os.getcwd()))
+        cwd = Path(event.get("cwd", os.getcwd()))
+        call = launcher_in(command, cwd)
         if call is None:
             return None
-        folder, expected, action = call
+        folder, expected, action, argv = call
         if event.get("hook_event_name") == "PostToolUse" and isinstance(event.get("tool_response"), dict):
             result = event["tool_response"]
             if result.get("interrupted"):
@@ -55,7 +56,8 @@ def inspect_event(event, root):
                 return "unconfirmed"
             code, raw = int(match[1]), failure[match.end():]
         installation = None if code == 1 else verify_installed(Path(root), folder.name, folder)
-        msg = check_result(expected, code, raw, installation=installation, tool=folder.name, action=action)
+        msg = check_result(expected, code, raw, installation=installation, tool=folder.name, action=action,
+                           argv=argv, home=root, cwd=cwd)
         if code != 1 and msg["effective_args"]["tool"] != folder.name:
             return "unconfirmed"
         if folder.name in MEMORY_SKILLS and code == 0:

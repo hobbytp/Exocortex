@@ -1,13 +1,141 @@
 """First-use, identity, provenance and independent memory directories (A11/A17/A23/A24)."""
+import json
 import os
 from pathlib import Path
+import uuid
 
 from memory_lab import MemoryLab, WIDTH, NOTE, LESSON
 from support import digest
 from test_files import junction
+from exo.history import encode
 
 
 class FirstUse(MemoryLab):
+    def test_D1_D2_keep_original_project_and_active_note(self):
+        project = self.bind(self.a)["project_id"]
+        original = self.learn(self.a, NOTE, "A-only")
+        self.bind(self.b)
+        self.learn(self.b, NOTE, "B-only")
+        args = ["--scope", "project", "--project-id", project]
+        selected = ["--topic", NOTE, "--record-id", original["record"]["id"]]
+        log = self.instrument()
+        for mode in (["--search", "only"], ["--list-topics", "--page", "2"], selected):
+            bad = self.query(self.b, "exo-recall", *args, *mode, code=1)
+            self.assertNotIn("B-only", json.dumps(bad))
+        self.assertEqual(self.opened(log), [])
+        found = self.query(self.a / "chapter", "exo-recall", *args, "--search", "only")
+        self.assertEqual(found["items"][0]["id"], selected[-1])
+        self.assertEqual(self.query(self.a, "exo-recall", *args, *selected)["value"], "A-only")
+        updated = self.learn(self.a, NOTE, "secret-new", "T2", "--action", "correct", "--version", original["version"])
+        stale = self.query(self.a, "exo-recall", *args, *selected, code=1)
+        self.assertNotIn("secret-new", json.dumps(stale))
+        self.assertEqual(self.recall(self.a, NOTE, "--scope", "project")["value"], "secret-new")
+        self.learn(self.a, NOTE, None, "T3", "--action", "withdraw", "--version", updated["version"])
+        self.query(self.a, "exo-recall", *args, "--topic", NOTE, "--record-id", updated["record"]["id"], code=1)
+
+    def test_D2_mixed_selectors_are_not_an_escape(self):
+        base = ["--scope", "project", "--project-id", self.bind(self.a)["project_id"]]
+        note = self.learn(self.a, NOTE, "private")
+        record = ["--record-id", note["record"]["id"]]
+        log = self.instrument()
+        for flags in ([*base, "--topic", NOTE], [*base, "--topic", NOTE, *record, "--history"],
+                      [*base, "--topic", WIDTH, *record], ["--scope", "project", "--topic", NOTE, *record],
+                      ["--scope", "personal", *base[2:], "--topic", NOTE, *record],
+                      [*base, "--search", NOTE, *record], [*base, "--list-topics", *record]):
+            self.query(self.a, "exo-recall", *flags, code=1)
+        self.assertEqual(self.opened(log), [])
+
+    def test_K3_one_bound_scope_only(self):
+        self.bind(self.repo)
+        self.learn(self.repo, NOTE, "父项目")
+        self.learn(self.a, NOTE, "个人", scope="personal")
+        self.bind(self.b)
+        self.learn(self.b, NOTE, "兄弟项目")
+        project = self.bind(self.a)["project_id"]
+        log = self.instrument()
+        for selector in (("--list-topics",), ("--search", "队列")):
+            result = self.query(self.a / "chapter", "exo-recall", "--scope", "project", *selector)
+            self.assertEqual((result["project_id"], result["total"], result["items"]), (project, 0, []))
+            self.query(self.a, "exo-recall", "--scope", "project", "--root", self.repo, *selector, code=1)
+        self.assertIsNone(self.recall(self.a, NOTE, "--scope", "project")["record"])
+        self.assertTrue(all(project in p.parts for p in self.opened(log)))
+        self.assertEqual(self.recall(self.a, NOTE)["value"], "个人")
+        personal = self.query(self.a, "exo-recall", "--scope", "personal", "--search", "个人")
+        self.assertEqual(personal["items"][0]["topic"], NOTE)
+        self.a.rename(self.a.parent / "previous")
+        self.a.mkdir()
+        self.query(self.a, "exo-recall", "--scope", "project", "--list-topics", code=1)
+
+    def test_K3_invalid_selectors_never_bind(self):
+        for args in (["--search", "x"], ["--list-topics"], ["--scope", "visible", "--search", "x"],
+                     ["--scope", "project", "--root", ".", "--list-topics"]):
+            self.query(self.a, "exo-recall", *args, code=1)
+        for args in ([], ["--search", " "], ["--search", "x", "--history"],
+                     ["--list-topics", "--history"], ["--topic", NOTE, "--page", "1"],
+                     ["--search", "x", "--list-topics"], ["--list-topics", "--topic", NOTE],
+                     ["--search", "x", "--topic", NOTE], ["--list-topics", "--page=2", "--page=1"],
+                     *(["--search", "x", "--page", p] for p in ("0", "-2", "1.0", "x"))):
+            with self.subTest(args=args):
+                self.query(self.a, "exo-recall", "--scope", "personal", *args, code=1)
+        self.assertEqual(list(self.memory.iterdir()), [])
+
+    def test_K4_current_notes_literal_fold_pagination(self):
+        self.bind(self.a)
+        self.learn(self.a)
+        first = self.learn(self.a, NOTE, "废弃结论")
+        self.learn(self.a, NOTE, "按 RequestID 查 [a.*] 和 Straße", "出处独有",
+                   "--action", "correct", "--version", first["version"])
+        gone = self.learn(self.a, "已撤回", "撤回前正文")
+        self.learn(self.a, "已撤回", None, "W1", "--action", "withdraw", "--version", gone["version"])
+        for i in reversed(range(11)):
+            self.learn(self.a, f"Topic {i:02}", "RequestID")
+        before = self.snapshot()
+
+        def lookup(*args):
+            return self.query(self.a, "exo-recall", "--scope", "project", *args)
+
+        one = lookup("--search", "requestid")
+        two = lookup("--search", "REQUESTID", "--page", "2")
+        three = lookup("--list-topics", "--page=3")
+        self.assertEqual(one, lookup("--list-topics"))
+        self.assertEqual([(r["page"], r["total"], len(r["items"])) for r in (one, two, three)],
+                         [(1, 12, 10), (2, 12, 2), (3, 12, 0)])
+        items = one["items"] + two["items"]
+        self.assertEqual([item["topic"] for item in items], [f"Topic {i:02}" for i in range(11)] + [NOTE])
+        self.assertTrue(all(set(item) == {"topic", "id", "source", "time"} for item in items))
+        for word in ("[a.*]", "STRASSE", "队列"):
+            self.assertEqual(lookup("--search", word)["items"], items[-1:])
+        for word in ("废弃结论", "已撤回", "撤回前正文", "出处独有", "1200", WIDTH, "^Topic"):
+            self.assertEqual(lookup("--search", word)["total"], 0)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_K4_corrupt_conflicting_or_redirected_topics_fail_closed(self):
+        self.bind(self.a)
+        self.learn(self.a, "正常命中", "私有正文")
+        entry = self.learn(self.a, NOTE, "未披露")
+        path = next(p for p in self.memory.rglob("history.md") if NOTE in p.read_text(encoding="utf-8"))
+        saved = path.read_bytes()
+        row = entry["record"]
+
+        def rejected():
+            response = self.query(self.a, "exo-recall", "--scope", "project", "--list-topics", code=1)
+            for raw in ("私有正文", "正常命中", "未披露", "冲突正文", "items", NOTE):
+                self.assertNotIn(raw, json.dumps(response, ensure_ascii=False))
+
+        for damaged in (b"broken", encode("其他", [dict(row, topic="其他")]),
+                        encode(NOTE, [dict(row, project_id=str(uuid.uuid4()))]),
+                        encode(NOTE, [row, dict(row, id=str(uuid.uuid4()), value="冲突正文")])):
+            path.write_bytes(damaged)
+            rejected()
+            self.assertEqual(path.read_bytes(), damaged)
+        path.write_bytes(saved)
+        self.instrument(deny=path)
+        rejected()
+        self.env["EXO_DENY_READ"] = ""
+        outside = self.folder / "outside"
+        path.parent.rename(outside)
+        junction(outside, path.parent)
+        rejected()
     def test_A23_choices_cancel_one_root_and_no_leak(self):
         prompt = self.learn(self.a, WIDTH, 1200, "T1", "--workspace", self.repo, code=1)
         self.assertEqual(set(prompt["checks"]["choices"]), {str(self.a), str(self.repo)})

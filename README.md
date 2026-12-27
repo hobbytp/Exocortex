@@ -21,6 +21,8 @@
 
 **在 Claude Code 里使用**　使用同样的自然语言请求。建议按[会话级核验说明](adapters/README.md#claude-code-的调用后检查)启用结果检查，防止把上一次的有效文件误当成本次结果。[Claude Code 工具回归](evals/P1-claude-flash.md)记录了版本、实际模型、回调与已知限制。
 
+**从外部工作区积累经验**　按[个人目录接入说明](adapters/README.md#只在个人目录接入外部工作区)给两端安装 `exo-learn` 和 `exo-recall`，业务仓库里无需放置文件。先说“复盘这次排障，先别保存”，选定后说“只把第一条保存到当前项目”。换客户端可说“在本项目找跟重试有关的笔记”，再选题名看正文和出处。不同 Git 工作树默认独立，[加入共享笔记](adapters/memory.md#同一-git-仓库的多个工作树)需逐个确认。详见[双向交接和对照实测](evals/external-workspace-results.md)。
+
 查看[双端验收结果](evals/P1-results.md)了解哪些偏好能跨客户端复用、复测中遇到的问题和 DSH 待测项。只用 Codex 时，可查看[独立会话实测](evals/P1-sessions.md)。开发者可参考[工具回归基线](evals/P0-results.md)和[复测命令](evals/README.md)。
 
 ## 用 OpenSpec 推进变更

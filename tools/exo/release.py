@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path
 import re
 import stat
@@ -10,9 +11,12 @@ import stat
 from .protocol import CLEANUP
 
 MEMORY_SKILLS = ("exo-learn", "exo-recall", "exo-review", "exo-improve")
+WIKI = "exo-wiki"
 SKILLS = {"epub-to-pdf": "epub_to_pdf", "id-photo-sheet": "id_photo",
           CLEANUP: "windows_disk_cleanup",
           **dict.fromkeys(MEMORY_SKILLS, "epub_to_pdf")}
+# Wiki is opt-in because existing callers install all of SKILLS.
+PACKAGES = SKILLS.keys() | {WIKI}
 HOSTS = ("codex", "claude", "dsh")
 CLAUDE_EPUB = b"allowed-tools: Read, Write, Bash(python:*, uv:*, playwright:*)"
 PACKAGE_FILES = {"SKILL.md", "launch.py"}
@@ -59,7 +63,8 @@ def tool_files(root: Path, name: str):
     for module in ("run_tool.py", "target_snapshot.py"):
         check_plain(tools / module)
         files[f"tools/{module}"] = (tools / module).read_bytes()
-    for sub in ("exo", SKILLS[name]):
+    modules = ("exo",) if name == WIKI else ("exo", SKILLS[name])
+    for sub in modules:
         for rel, content in tree(tools / sub, code_only=True).items():
             if rel.startswith("tests/") or rel in {"epub2pdf.py", "main.py", "src/processor.py",
                                                    "src/validator.py", "src/cli.py"}:
@@ -103,7 +108,7 @@ class Package:
 
 
 def build(root: Path, name: str, host: str) -> Package:
-    if name not in SKILLS or host not in HOSTS:
+    if name not in PACKAGES or host not in HOSTS or (name == WIKI and host != "codex"):
         raise ValueError("unknown application skill or host")
     check_plain(root / "skills")
     base = tree(root / "skills" / name)
@@ -125,7 +130,6 @@ def location_id(path):
 
 
 def local_state(root):
-    import os
     path = Path(os.environ.get("EXOCORTEX_STATE_DIR", root / ".exo-local" / "state"))
     if not path.is_absolute():
         raise ValueError("EXOCORTEX_STATE_DIR must be absolute")
@@ -148,9 +152,21 @@ def verify_installed(root, name, folder):
     """Check the physical package and local code against the external active release."""
     root = root.resolve(strict=True)
     folder = folder.resolve(strict=True)
-    entry = active_entry(local_state(root), folder)
+    if name == WIKI:
+        from .wiki_paths import wiki_state
+        state = wiki_state(root)
+    else:
+        state = local_state(root)
+    entry = active_entry(state, folder)
     if not entry or entry["name"] != name or entry["path"] != str(folder):
         raise ValueError("no matching release, preview installation again")
+    if name == WIKI and (entry["hosts"] != ["codex"] or not entry.get("wiki")):
+        raise ValueError("missing Codex lab binding")
+    if "memory" in entry:
+        from .storage import memory_binding, separate_store
+        selected = os.environ.get("EXOCORTEX_MEMORY_DIR")
+        if not selected or memory_binding(separate_store(root, Path(selected))) != entry["memory"]:
+            raise ValueError("EXOCORTEX_MEMORY_DIR is missing or changed, preview again")
     if (location_id(folder) != entry["identity"]
             or location_id(folder.parent) != entry["directory_id"]
             or any(Path(loc).resolve() != folder.parent for loc in entry["aliases"])):

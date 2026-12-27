@@ -4,6 +4,10 @@
 
 Windows 预览技能只调用扫描器，不发布交互删除入口。实际清理由本人在本机双击确认。加入新技能时共享入口和核验模块的摘要发生变化，原有安装也需重新预览并在获准后发布。可以只选需要的技能，未重新发布的旧版本会拒绝运行。
 
+`exo-wiki` 只读查询获准的冻结 Wiki 快照，仅支持 Codex 独占技能目录和逐次宿主授权（禁止共享 `.agents/skills`）。真实本地 Markdown Wiki 的离线快照冻结、独立 `CODEX_HOME` 接入与回退见[本地 Wiki 只读接入说明](wiki.md)，断网合成实验室验收见[`exo-wiki` 合成试验](../evals/scoped-wiki-lookup.md)。它不在下方的常规安装清单内，`exo-recall` 查空也不会触发它。
+
+要保留页面和配图的原始字节，按[本地 Wiki 保存与恢复手册](wiki-versions.md)手动预览和确认。`wiki_versions.py` 仅由维护者在宿主运行，查询技能不会调用它。
+
 ## 隔离预览
 
 从仓库根目录运行下面的 PowerShell。示例只在 Git 忽略的 `.exo-local/` 里创建新的测试配置，保留真实发现目录和个人配置。按调用需要准备对应工具的 uv 环境。
@@ -40,9 +44,67 @@ $names = @('epub-to-pdf','id-photo-sheet','windows-disk-cleanup','exo-learn','ex
 - 预览列出物理路径、别名、现有摘要、拟安装文件、依赖、受影响宿主及可能遮蔽的同名版本。`blocked` 未解决时不能发布。`shadows` 非空时先查看不同副本，明确决定保留这些版本时才附加 `--accept-shadows`。取消预览无需运行其他命令。
 - 项目旧版 `.claude/skills/epub-to-pdf/` 和个人目录分开核对与授权。不能以发布为由扩大权限、改动其他技能、管理 OpenSpec 文件或写客户端配置。个人目录安装需要用户另外批准。
 
+## 只在个人目录接入外部工作区
+
+从要工作的 Git 根或普通目录打开新的 PowerShell。两端共用稳定的工具副本及其 `tools/epub_to_pdf/.venv`，清单和笔记各用一个已存在的独立目录，均放在项目与工具仓库外。确认只有本人能访问这两处。下例只写本机目标配置并预览两个技能，不向业务目录添加任何文件。
+
+```powershell
+$project = (Get-Location).Path
+$env:EXOCORTEX_HOME = (Resolve-Path -LiteralPath (Read-Host '工具仓库')).Path
+$env:EXOCORTEX_STATE_DIR = (Resolve-Path -LiteralPath (Read-Host '发布清单目录')).Path
+$env:EXOCORTEX_MEMORY_DIR = (Resolve-Path -LiteralPath (Read-Host '笔记目录')).Path
+$py = Join-Path $env:EXOCORTEX_HOME 'tools/epub_to_pdf/.venv/Scripts/python.exe'
+$publisher = Join-Path $env:EXOCORTEX_HOME 'adapters/publish.py'
+$config = Join-Path $env:EXOCORTEX_STATE_DIR ('targets-' + (New-Guid) + '.json')
+$names = @('exo-learn','exo-recall')
+$codexSkills = Join-Path $HOME '.agents/skills'
+$claudeSkills = Join-Path $HOME '.claude/skills'
+@{
+  home = $HOME
+  project = $project
+  memory_dir = $env:EXOCORTEX_MEMORY_DIR
+  locations = @(
+    @{ host = 'codex'; directory = $codexSkills; skills = $names }
+    @{ host = 'claude'; directory = $claudeSkills; skills = $names }
+  )
+} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $config -Encoding utf8
+& $py -IB -X utf8 $publisher preview --config $config
+```
+
+- [Codex 标准位置](https://learn.chatgpt.com/docs/build-skills) `~/.agents/skills` 也供 DSH 发现。上例只列两端，因此预期 `blocked` 指出缺少 DSH 授权。只有用户也同意 DSH 使用这两个包，才在 `locations` 中增加 `@{ host = 'dsh'; directory = $codexSkills; skills = $names }` 后重做预览。此举不代表已验收 DSH。
+- 仅在用户明确选择独立位置、且本机版本已验证发现时，可在生成配置前改用 [Codex 兼容位置](https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs) `$codexSkills = Join-Path $env:CODEX_HOME 'skills'`。先显式设置该进程的 `CODEX_HOME`。Windows 上 Codex CLI 0.177.4 已在临时用户目录通过 `skills/list` 核对该位置。不要自动切换或重复安装。
+- [Claude Code](https://code.claude.com/docs/en/skills) 的个人位置为 `~/.claude/skills`。使用独立 `CLAUDE_CONFIG_DIR` 时相应改用该目录下的 `skills`。核对 `Get-Command claude.exe` 及其版本，按下文单独启用会话回调。
+- 核对 `targets` 的实际路径、宿主、版本和 `memory`，以及 `memory_dir`、`blocked` 和 `shadows`。同名项目包即使内容相同也可能指向别的库。换工作区时重新核对生效位置。取消预览无需安装。
+
+人工批准本次预览后，分别执行下列步骤。撤销也需要先检查冲突并单独批准。
+
+```powershell
+& $py -IB -X utf8 $publisher publish --config $config --approve '<预览摘要>'
+& $py -IB -X utf8 $publisher preview-revoke --config $config --release '<release_id>'
+& $py -IB -X utf8 $publisher revoke --config $config --release '<release_id>' --approve '<撤销摘要>'
+```
+
+在同一环境中从外部目录启动客户端，无需修改项目指导文件。可在会话中提供[宿主调用约定](agent-guidance.md)。先用合成案例确认客户端读取了获准目录里的 `SKILL.md`、保留调用目录、回执的 `skill_source` 和三个摘要与清单相符，再按[笔记用法](memory.md)操作。技能发现、启动器直调与模型自主选择需分别核实。
+
+`memory_dir` 对本次预览中选定的全部经验技能固定笔记目录。两端进程须保留上面三个 `EXOCORTEX_*` 变量，不设测试标志。缺失变量、错版、换库或同路径目录重建时停止，核对后重新预览。旧配置未选 `memory_dir` 时仍允许缺省库。撤销仅恢复未手改包及对应清单，恢复到旧配置后先核对目录，笔记不会随包撤销。
+
+**已有安装升级前**，先对照现有清单预览所有仍需使用的技能。[本次隔离演练](../evals/external-workspace-results.md)中公共模块的修改改变了全部七个技能的 `tool_version`。只重发两个笔记技能时，其他五个旧入口仍会拒绝新工具副本。若暂时只批准笔记入口，可为它们单独保留工具副本和匹配的清单，不要改动其他入口在用的工具根。
+
+### 日常经验四个技能的预览与回退
+
+先在独立的合成样本目录验证。沿用上面的配置生成步骤，在生成 JSON **之前**将技能清单改为下列内容。验收时 `home`、各技能位置、工作目录、工具副本、清单和笔记都使用临时位置，不能把示例的个人目录直接用于测试。
+
+```powershell
+$names = @('exo-recall','exo-learn','exo-review','exo-improve')
+```
+
+1. 先验证预览。两端各有一个独立位置时应看到 8 个目标、同一记忆目录身份、匹配的工具版本和正确的共用方。共用目录缺少授权时停止，不能静默加上 DSH。旧清单中复核与改进可能未固定记忆目录，重新预览四个技能并检查所有仍在用的包。
+2. 授权后才用本次摘要发布，保存 `release_id`。新会话用合成笔记验证项目选择、回执、反馈和撤回。变更目录或删除记忆目录变量时四个入口都应拒绝。工具明文存储，客户端可访问所挂资料。真实试用还须确认低敏范围、备份和旧写入入口的限制。提示词不能隔离同权限程序。
+3. 停用时先按原回执撤回不再保留的测试反馈。沿用上面的 `preview-revoke`，核对冲突后仅撤销对应发布。恢复与旧包匹配的工具副本和目录变量，再验证原查询。不得覆盖人工改动或删除知识目录。旧工具不读取反馈，撤销安装不等于撤回内容。
+
 ## 发布、核验与撤销
 
-建议先审阅[宿主调用约定](agent-guidance.md)，再合并到工作项目实际生效的 `AGENTS.md`。保留项目原有内容。仓库外的独立工作目录也需要这份约定。Codex 的目录发现规则见[官方 AGENTS.md 指南](https://developers.openai.com/codex/guides/agents-md/)。Claude Code 通过下文的会话参数加载同一份说明。安装命令不会改写这些文件。
+项目级安装可先审阅[宿主调用约定](agent-guidance.md)，获准后再合并到工作项目实际生效的 `AGENTS.md`。保留项目原有内容。Codex 的目录发现规则见[官方 AGENTS.md 指南](https://developers.openai.com/codex/guides/agents-md/)。Claude Code 通过下文的会话参数加载同一份说明。安装命令不会改写这些文件。
 
 这份说明提供独立于技能副本的核对步骤。启动器只能阻断自身调用，无法约束有本机执行权限的 Agent 另跑脚本。出现版本不符或响应异常时，即使目录里有成品，也须先停止交付。只有具备原始调用标识、已核实的版本、实际退出码和成品校验时，才能确认本次成果。
 

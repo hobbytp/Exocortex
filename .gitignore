@@ -58,6 +58,8 @@ epub/
 /.dsh/skills/exo-recall/
 /.dsh/skills/exo-review/
 /.dsh/skills/exo-improve/
+/.agents/skills/exo-wiki/
+/.codex/skills/exo-wiki/
 **/.venv/
 **/__pycache__/
 **/.pytest_cache/
