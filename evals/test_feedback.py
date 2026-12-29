@@ -20,6 +20,15 @@ def uid():
 
 
 class Feedback(Case):
+    def test_K8_long_note_feedback_does_not_copy_content(self):
+        saved = save(self.scope, "长文", "save", "SENTINEL\n" * 4000, "S", None)
+        event = uid()
+        feedback.write(self.scope, event, kind="study", outcome="helped", topic="长文",
+                       record_id=saved["record"]["id"], version=saved["version"])
+        raw = (self.directory / (event + ".json")).read_text(encoding="utf-8")
+        self.assertNotIn("SENTINEL", raw)
+        self.assertEqual(json.loads(raw)["record_id"], saved["record"]["id"])
+
     def setUp(self):
         super().setUp()
         self.memory = self.folder / "memory"

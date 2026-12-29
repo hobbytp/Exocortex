@@ -1,5 +1,7 @@
 """A07/A08/A21. Never discover or deploy to the actual home directory."""
 from copy import deepcopy
+from pathlib import Path
+import tempfile
 import json
 import os
 import sys
@@ -68,6 +70,31 @@ class Deployment(Case):
         self.assertFalse(self.state.exists())
         self.assertFalse(self.claude.exists())
         self.assertFalse(self.codex.exists())
+
+    def test_optional_skill_manager_requires_selected_library_and_codex(self):
+        outside = os.environ.get("EXOCORTEX_EVAL_OUTSIDE", ROOT.parent)
+        with tempfile.TemporaryDirectory(dir=outside) as folder:
+            library = Path(folder).resolve() / "private.git"
+            self.locations[:] = [location("codex", self.codex, "exo-skill")]
+            with self.assertRaises(ValueError):
+                self.preview()
+            self.config["skill_library"] = str(library)
+            self.assertFalse(self.preview()["blocked"])
+            self.locations[:] = [location("codex", self.shared, "exo-skill")]
+            self.assertTrue(self.preview()["blocked"])
+            self.locations[:] = [location("codex", self.codex, "exo-skill")]
+            rid = self.apply()["release_id"]
+            root = self.codex / "exo-skill"
+            self.assertFalse(library.exists())
+            with patch.dict(os.environ, EXOCORTEX_STATE_DIR=str(self.state),
+                            EXOCORTEX_SKILL_LIBRARY=str(library)):
+                verify_installed(self.root, "exo-skill", root)
+                os.environ["EXOCORTEX_SKILL_LIBRARY"] = str(library.with_name("other.git"))
+                with self.assertRaises(ValueError):
+                    verify_installed(self.root, "exo-skill", root)
+            self.assertFalse(self.undo(rid)["conflicts"])
+            self.assertFalse(root.exists())
+            self.assertFalse(library.exists())
 
     def test_daily_four_skills_isolated_preview_and_rollback(self):
         names = ("exo-recall", "exo-learn", "exo-review", "exo-improve")

@@ -1,12 +1,15 @@
 """Shared scope and preference resolution for skills and the EPUB worker."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import re
+import sys
 
 from . import feedback
-from .history import WIDTH, brief, find_notes, read, save, value_for
+from .history import (MAX_NOTE_BYTES, WIDTH, brief, check_note_metadata, find_notes, note_receipt, read,
+                      save, short_note, value_for)
 from .protocol import failure, request_id, valid_id
 from .release import verify_installed
 from .scope import MemoryProblem, Scope, Store
@@ -34,10 +37,9 @@ def current_project(store, args, cwd):
     return project
 
 
-def selected_note(store, args):
-    project = current_project(store, args, Path.cwd())
+def selected_note(scope, args):
     try:
-        result = read(project, brief(args.topic, 100)).describe()
+        result = read(scope, brief(args.topic, 100)).describe()
     except MemoryProblem:
         # An ordinary conflict response includes the other active values.
         raise ValueError("所选记录不可用，请重新选择。") from None
@@ -66,6 +68,24 @@ def epub_width(home, explicit):
     return str(choice["value"]) + "px", choice["scope"], refs
 
 
+def read_note_input(topic, expected):
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None or stream.isatty():
+        raise ValueError("请用独立二进制管道传递正文")
+    # Every normalized LF may have occupied two bytes on the wire.
+    data = stream.read(2 * MAX_NOTE_BYTES + 1)
+    if len(data) > 2 * MAX_NOTE_BYTES:
+        raise ValueError(f"输入过大，换行规范化后正文上限 {MAX_NOTE_BYTES} 字节")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("正文必须是严格 UTF-8") from None
+    text = value_for(topic, text)
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != expected:
+        raise ValueError("正文摘要不符，请核对原稿")
+    return text
+
+
 def learn(store, args, shared=None):
     if args.action in ("feedback", "withdraw-feedback"):
         return feedback.submit(current_project(store, args, Path.cwd()), args)
@@ -76,8 +96,7 @@ def learn(store, args, shared=None):
                 or any(v is not None for v in (args.topic, args.value, args.source, args.version))):
             raise ValueError("绑定只接受明确选定的 --scope project --root 目录")
         return dict(**select_scope(store, args).describe(), reread=True)
-    topic = brief(args.topic, 100)
-    source = brief(args.source, 180)
+    topic, source = args.topic, args.source
     if args.action in ("correct", "withdraw") and not re.fullmatch("[0-9a-f]{64}", args.version or ""):
         raise ValueError("更正或撤回前请查回同一范围和主题，传入原 --version")
     if args.action == "save" and args.version is not None:
@@ -86,14 +105,19 @@ def learn(store, args, shared=None):
     if args.action == "withdraw":
         if value is not None:
             raise ValueError("撤回不能同时设置新值")
-    else:
+    elif not args.value_stdin:
         if topic == WIDTH and re.fullmatch("[0-9]+", value or ""):
             value = int(value)
+        elif topic != WIDTH:
+            brief(value, 600)
         value_for(topic, value)
     try:
-        return save(shared or select_scope(store, args), topic, args.action, value, source, args.version)
+        result = save(shared or select_scope(store, args), topic, args.action, value, source, args.version)
+        return note_receipt(result) if args.value_stdin else result
     except MemoryProblem as exc:
-        if args.project_id is not None:
+        rows = exc.details.get("committed", exc.details.get("conflicts", []))
+        if (args.project_id is not None or args.value_stdin
+                or any(r["type"] == "note" and not short_note(r["value"]) for r in rows)):
             raise ValueError(str(exc)) from None
         raise
 
@@ -158,6 +182,8 @@ def arguments(parser, name, argv):
         parser.add_argument("--kind", choices=feedback.KINDS)
         parser.add_argument("--outcome", choices=feedback.OUTCOMES)
         parser.add_argument("--value")
+        parser.add_argument("--value-stdin", action="store_true")
+        parser.add_argument("--value-sha256")
         parser.add_argument("--source")
         parser.add_argument("--version")
     elif name in ("exo-review", "exo-improve"):
@@ -169,7 +195,19 @@ def arguments(parser, name, argv):
     flags = [a.split("=", 1)[0] for a in argv if a.startswith("--")]
     if len(flags) != len(set(flags)):
         raise ValueError("重复参数，请确认调用范围")
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except ValueError:
+        if "--value-stdin" in flags or "--value-sha256" in flags:
+            raise ValueError("标准输入参数无效") from None
+        raise
+    if writing and (args.value_stdin or args.value_sha256 is not None):
+        if (not args.value_stdin or not re.fullmatch("[0-9a-f]{64}", args.value_sha256 or "")
+                or args.value is not None or args.action not in ("save", "correct") or args.topic == WIDTH):
+            raise ValueError("普通笔记新增、更正只可选用 --value 或独立标准输入及正文摘要")
+        if ((args.action == "correct" and not re.fullmatch("[0-9a-f]{64}", args.version or ""))
+                or (args.action == "save" and args.version is not None)):
+            raise ValueError("仅更正时需要原版本")
     if name == "exo-improve" and args.event_id is not None:
         if args.scope != "project" or "--scope" not in flags:
             raise ValueError("反馈复盘须明确指定本项目")
@@ -208,6 +246,8 @@ def arguments(parser, name, argv):
             return args
         if any(v is not None for v in (args.event_id, args.record_id, args.kind, args.outcome)):
             raise ValueError("普通笔记不接受反馈参数")
+        if args.action in ("save", "correct", "withdraw"):
+            check_note_metadata(args.topic, args.source)
     if args.project_id is not None:
         valid_id(args.project_id)
         if args.scope != "project" or args.topic == WIDTH or (name != "exo-recall" and
@@ -223,8 +263,9 @@ def arguments(parser, name, argv):
             raise ValueError("加入或退出只接受 --scope shared 和明确选定的 --root")
     if name == "exo-recall":
         if args.project_id is not None or args.record_id is not None:
-            if args.history or args.project_id is None:
-                raise ValueError("选读只接受当前项目的有效笔记")
+            if (args.history or args.topic == WIDTH or args.scope == "visible"
+                    or (args.scope == "project" and args.project_id is None)):
+                raise ValueError("选读只接受明确范围的有效笔记，项目还需原项目标识")
             if args.topic is not None:
                 valid_id(args.record_id)
             elif args.record_id is not None:
@@ -244,16 +285,18 @@ def arguments(parser, name, argv):
 
 def effective_args(name, args):
     effective = dict(tool=name, topic=args.topic, scope=args.scope, action=getattr(args, "action", "read"))
+    if name == "exo-learn" and args.value_stdin:
+        effective.update(value_sha256=args.value_sha256, version=args.version)
     if effective["action"] == "review-feedback":
         return dict(effective, project_id=args.project_id, event_id=args.event_id, page=args.page)
     if effective["action"] in ("feedback", "withdraw-feedback", "improve-feedback"):
         return dict(effective, topic=None, project_id=args.project_id, event_id=args.event_id)
     if args.project_id is not None:
         effective.update(project_id=args.project_id)
-        if name == "exo-recall":
-            effective.update(record_id=args.record_id)
-        elif args.version is not None:
+        if name != "exo-recall" and args.version is not None:
             effective.update(version=args.version)
+    if name == "exo-recall" and (args.project_id is not None or args.record_id is not None):
+        effective.update(record_id=args.record_id)
     if effective["action"] in ("list", "search"):
         effective.update(search=args.search, page=args.page)
     return effective
@@ -270,6 +313,8 @@ def execute(home, argv, parser):
         installed = os.environ.get("EXOCORTEX_SKILL_SOURCE")
         if installed:
             msg.update(verify_installed(home, name, Path(installed)))
+        if name == "exo-learn" and args.value_stdin:
+            args.value = read_note_input(args.topic, args.value_sha256)
         store = Store(home)
         if args.scope == "shared":
             with shared_scope(store, Path.cwd(), args) as scope:
@@ -277,6 +322,8 @@ def execute(home, argv, parser):
                     result = learn(store, args, scope)
                 elif args.topic is None:
                     result = find_notes(scope, args.search, args.page)
+                elif args.record_id:
+                    result = selected_note(scope, args)
                 else:
                     result = read(scope, brief(args.topic, 100)).describe(history=args.history)
         elif name == "exo-learn":
@@ -285,7 +332,7 @@ def execute(home, argv, parser):
             scope = Scope(store) if args.scope == "personal" else current_project(store, args, Path.cwd())
             result = find_notes(scope, args.search, args.page)
         elif name == "exo-recall" and args.record_id:
-            result = selected_note(store, args)
+            result = selected_note(select_scope(store, args), args)
         elif name == "exo-recall":
             result = visible(store, brief(args.topic, 100), scope=args.scope, root=args.root,
                              workspace=args.workspace, history=args.history)

@@ -69,11 +69,11 @@ def book(folder, *, name="读 书.epub", packages=("primary.opf",),
     return path
 
 
-def run(args, cwd, *, env=None, timeout=90):
+def run(args, cwd, *, env=None, timeout=90, input_bytes=None):
     scoped = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
                   EXOCORTEX_HOME=str(ROOT), TMP=str(cwd), TEMP=str(cwd), TMPDIR=str(cwd))
     for key in ("PYTHONPATH", "PYTHONHOME", "EXOCORTEX_STATE_DIR", "EXOCORTEX_SKILL_SOURCE",
-                "EXOCORTEX_MEMORY_DIR", "EXOCORTEX_TEST_MODE"):
+                "EXOCORTEX_SKILL_LIBRARY", "EXOCORTEX_MEMORY_DIR", "EXOCORTEX_TEST_MODE"):
         scoped.pop(key, None)
     scoped.update(env or {})
     with ExitStack() as stack:
@@ -86,7 +86,7 @@ def run(args, cwd, *, env=None, timeout=90):
             memory.mkdir()
             scoped.update(test_environment(ROOT, temp / "state", memory))
         proc = subprocess.run(list(map(str, args)), cwd=cwd, env=scoped,
-                              capture_output=True, timeout=timeout)
+                              input=input_bytes, capture_output=True, timeout=timeout)
     # Decode here so thread errors on Windows cannot make a broken test appear green.
     proc.stdout = proc.stdout.decode("utf-8")
     proc.stderr = proc.stderr.decode("utf-8")

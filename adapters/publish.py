@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from exo.files import directory_lock, staged_file
 from exo.protocol import emit, strict_json, valid_id
-from exo.release import (HOSTS, MEMORY_SKILLS, PACKAGES, WIKI, active_entries, build, check_plain, digest_files,
+from exo.release import (HOSTS, LIBRARY, MEMORY_SKILLS, PACKAGES, WIKI, active_entries, build, check_plain, digest_files,
                          local_state, location_id, tool_files, tree)
 from exo.storage import child, memory_binding, separate_store
 
@@ -60,7 +60,7 @@ def _locations(config):
         if host not in HOSTS or not isinstance(names, list) or set(names) - PACKAGES:
             raise ValueError("invalid host or application skill")
         bindings.setdefault((host, path), set()).update(names)
-    if any(WIKI in names for names in bindings.values()):
+    if any(WIKI in names or LIBRARY in names for names in bindings.values()):
         from exo.wiki_paths import check_local
         for _, path in bindings:
             check_local(path)
@@ -97,6 +97,8 @@ def preview(root, config, state):
             raise ValueError("exo-wiki rejects memory_dir in publication config")
         from exo.wiki_paths import check_local
         check_local(state)
+    if (LIBRARY in requested) != ("skill_library" in config):
+        raise ValueError("select exo-skill and its local skill_library together")
     root, state = root.resolve(), state.resolve()
     groups = {}
     _check_git(root, state / "active.json")
@@ -117,6 +119,14 @@ def preview(root, config, state):
             if memory.is_relative_to(other) or other.is_relative_to(memory):
                 raise ValueError("memory_dir overlaps the project, tools, state or a discovery directory")
         binding = memory_binding(memory)
+
+    if LIBRARY in requested:
+        from exo.skill_library import library_binding
+        library = library_binding(config["skill_library"])
+        repo = Path(library["path"])
+        for other in (root, state, memory, Path(config.get("project", root)).resolve(), *groups):
+            if other and (repo.is_relative_to(other) or other.is_relative_to(repo)):
+                raise ValueError("skill_library overlaps a protected location")
 
     entries, blocked, shadows = [], [], []
     active = active_entries(state)
@@ -161,6 +171,8 @@ def preview(root, config, state):
             if name == WIKI:
                 from exo.wiki import wiki_binding
                 entries[-1]["wiki"] = wiki_binding(root, config, state, physical)
+            if name == LIBRARY:
+                entries[-1]["skill_library"] = library
     if not entries:
         raise ValueError("no targets selected")
     if any(loc.is_relative_to(e["path"]) for e in entries for loc in groups):

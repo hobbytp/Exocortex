@@ -176,6 +176,25 @@ def _check_page(result, args):
         raise ValueError("duplicate or unordered notes")
 
 
+def _check_note_receipt(scope, request, result):
+    from .history import note_receipt, read
+    current = read(scope, request.topic).describe()
+    row = current["record"]
+    if (not row or row["type"] != "note" or row["source"] != request.source
+            or bool(row["replaces"]) != (request.action == "correct")):
+        raise ValueError("unexpected current note")
+    expected = note_receipt(current)
+    if (expected["change"]["value_sha256"] != request.value_sha256
+            or json.dumps(result, sort_keys=True) != json.dumps(expected, sort_keys=True)):
+        raise ValueError("streamed note was not confirmed")
+
+
+def _check_selected_note(scope, request, result):
+    from .memory import selected_note
+    if result != selected_note(scope, request) or result["verified"] is not False:
+        raise ValueError("unconfirmed selected note")
+
+
 def check_memory_result(msg, tool, argv, home, cwd):
     from .memory import WIDTH, arguments, current_project, effective_args
     from .scope import Store
@@ -195,6 +214,12 @@ def check_memory_result(msg, tool, argv, home, cwd):
         if request.run_id != msg["run_id"] or args != effective_args(tool, request):
             raise ValueError("memory request mismatch")
     guarded = "project_id" in args
+    streamed = "value_sha256" in args
+    selected = args.get("record_id") is not None
+    if selected and (not request or not home or tool != "exo-recall"):
+        raise ValueError("missing original selection")
+    if streamed and (not request or not home or tool != "exo-learn" or not request.value_stdin):
+        raise ValueError("missing original note request")
     if guarded and (not request or not home or result["scope"] != "project"
                     or args["project_id"] not in (None, result["project_id"])):
         raise ValueError("missing or mismatched project request")
@@ -205,6 +230,10 @@ def check_memory_result(msg, tool, argv, home, cwd):
         with shared_scope(Store(Path(home)), cwd, request, verify=True) as book:
             if any(result[k] != v for k, v in book.describe().items()):
                 raise ValueError("mismatched shared notebook")
+            if streamed:
+                return _check_note_receipt(book, request, result)
+            if selected:
+                return _check_selected_note(book, request, result)
     elif result["scope"] == "project":
         valid_id(result["project_id"])
         if not Path(result["root"]).is_absolute():
@@ -217,6 +246,12 @@ def check_memory_result(msg, tool, argv, home, cwd):
                 raise ValueError("mismatched project binding")
     elif result["root"] is not None or result["project_id"] is not None:
         raise ValueError("unexpected project metadata")
+    if streamed or selected:
+        from .scope import Scope
+        scope = project if request.scope == "project" else Scope(Store(Path(home)))
+        if selected:
+            return _check_selected_note(scope, request, result)
+        return _check_note_receipt(scope, request, result)
     if args["action"] in ("feedback", "withdraw-feedback", "review-feedback", "improve-feedback"):
         from . import feedback
         if not guarded:
@@ -236,7 +271,7 @@ def check_memory_result(msg, tool, argv, home, cwd):
         # Compare the actual version and contents, not just their shape.
         expected = read(project, brief(request.topic, 100)).describe()
         current = expected["record"]
-        if not current or (tool == "exo-recall" and current["id"] != request.record_id):
+        if not current:
             raise ValueError("selected record is no longer current")
         if tool == "exo-learn":
             expected.update(change=current, reread=True)
@@ -401,7 +436,11 @@ def check_result(expected, code, raw, *, installation=None, tool=None, action="p
                 or (msg["effective_args"] is not None and not isinstance(msg["effective_args"], dict))):
             raise ValueError("missing fields or mismatched id, status or exit code")
         check_references(msg)
-        from .release import MEMORY_SKILLS, WIKI
+        from .release import LIBRARY, MEMORY_SKILLS, WIKI
+        if tool == LIBRARY:
+            from .skill_client import check_receipt
+            check_receipt(msg, installation, argv)
+            return msg
         if tool == WIKI:
             from .wiki import check_receipt
             verified = check_receipt(msg, installation, argv, home, cwd or Path.cwd())
@@ -420,7 +459,7 @@ def check_result(expected, code, raw, *, installation=None, tool=None, action="p
         if installation is not None and any(not msg[k] or msg[k] != installation[k] for k in EVIDENCE):
             raise ValueError("release identity mismatch")
         if tool in MEMORY_SKILLS:
-            if "project_id" in msg["effective_args"] and installation is None:
+            if installation is None and {"project_id", "record_id", "value_sha256"}.intersection(msg["effective_args"]):
                 raise ValueError("missing installation evidence")
             check_memory_result(msg, tool, argv, home, cwd or Path.cwd())
             return msg

@@ -3,14 +3,146 @@ import json
 import os
 from pathlib import Path
 import uuid
+from unittest.mock import patch
 
 from memory_lab import MemoryLab, WIDTH, NOTE, LESSON
 from support import digest
 from test_files import junction
-from exo.history import encode
+from exo.history import brief, encode, read, save, value_for
+from exo.scope import Scope, Store
 
 
 class FirstUse(MemoryLab):
+    def test_K8_selected_personal_note_never_falls_back_or_discloses_a_replacement(self):
+        self.bind(self.a)
+        project = self.learn(self.a, NOTE, "project-only")
+        original = self.learn_text(self.a, NOTE, "personal-only\nLastLine", "S1", scope="personal")
+        flags = ["--scope", "personal"]
+        page = self.query(self.a, "exo-recall", *flags, "--search", "lastline")
+        item, = page["items"]
+        selected = [*flags, "--record-id", item["id"]]
+        log = self.instrument()
+        self.assertEqual(self.recall(self.a, NOTE, *selected)["value"], "personal-only\nLastLine")
+        self.learn_text(self.a, NOTE, "private-new\nchanged", "S2", "--action", "correct",
+                        "--version", original["version"], scope="personal")
+        for record_id in (item["id"], project["record"]["id"]):
+            rejected = self.recall(self.a, NOTE, *flags, "--record-id", record_id, code=1)
+            self.assertIn("重新选择", rejected["reason"])
+            for value in ("private-new", "project-only", "personal-only"):
+                self.assertNotIn(value, json.dumps(rejected))
+        self.assertTrue(all("personal" in path.parts for path in self.opened(log)))
+
+    def test_K8_only_selected_project_returns_long_body(self):
+        project = self.bind(self.a)["project_id"]
+        text = "字" * 20000 + "\nOne\nTwo\nTailRequestID"
+        current = self.learn_text(self.a, NOTE, text, "S1", "--project-id", project)
+        self.learn_text(self.a, NOTE, "私有\nTailRequestID", "S2", scope="personal")
+        flags = ["--scope", "project", "--project-id", project]
+        page = self.query(self.a, "exo-recall", *flags, "--search", "tailrequestid")
+        item, = page["items"]
+        self.assertEqual(set(item), {"id", "topic", "time", "source"})
+        self.assertEqual(item["id"], current["change"]["id"])
+        self.assertEqual(self.query(self.a, "exo-recall", *flags, "--search", "onetwo")["total"], 0)
+        selected = [*flags, "--topic", NOTE, "--record-id", item["id"]]
+        self.assertEqual(self.query(self.a, "exo-recall", *selected)["value"], text)
+        stale = self.learn(self.a, NOTE, "短", "S", "--action", "correct", "--version",
+                           current["change"]["value_sha256"], code=1)
+        self.assertNotIn("TailRequestID", json.dumps(stale))
+        self.learn_text(self.a, NOTE, "private-new\nchanged", "S3", "--action", "correct",
+                        "--version", current["version"], "--project-id", project)
+        rejected = self.query(self.a, "exo-recall", *selected, code=1)
+        self.assertNotIn("private-new", json.dumps(rejected))
+        self.assertEqual(self.query(self.a, "exo-recall", *flags, "--search", "tailrequestid")["total"], 0)
+        self.assertEqual(self.recall(self.a, NOTE, "--scope", "personal")["record"]["source"], "S2")
+
+    def test_K6_note_bytes_and_line_endings(self):
+        multi = "做法  \r\n\r\n```\n\t令 e\u0301 = '🪴'\n```  "
+        for value in ["甲" * 599, "甲" * 600, "甲" * 601, "a\nb", multi,
+                      "x" * 65536, "字" * 21845, "字" * 21845 + "!", "🪴" * 16384,
+                      "z" + "\r\n" * 65535]:
+            with self.subTest(size=len(value.encode())):
+                self.assertEqual(value_for(NOTE, value), value.replace("\r\n", "\n"))
+        for invalid in [None, 1, "", " \t\n", "\ufeffabc", "a\x00b", "a\rb", "a\vb", "a\x1bb",
+                        "a\u202eb", "a\ud800b", "字" * 21845 + "ab", "🪴" * 16384 + "x"]:
+            with self.assertRaises(ValueError):
+                value_for(NOTE, invalid)
+        for bound in (100, 180, 600):
+            self.assertEqual(brief("字" * bound, bound), "字" * bound)
+            for value in ["字" * (bound + 1), "a\nb", " "]:
+                with self.assertRaises(ValueError):
+                    brief(value, bound)
+        self.assertEqual(value_for(WIDTH, 1000), 1000)
+        for bad in [True, "1000", 0, "x\ny"]:
+            with self.assertRaises(ValueError):
+                value_for(WIDTH, bad)
+
+    def test_K6_old_and_extended_history_roundtrip(self):
+        with patch.dict(os.environ, self.env):
+            scope = Scope(Store(self.checkout))
+            old = save(scope, NOTE, "save", "旧" * 600, "S1", None)
+            text = "开头\n\n```\n\t" + "例" * 9000 + "\n```  "
+            now = save(scope, NOTE, "correct", text, "S2", old["version"])
+            new = save(scope, NOTE, "correct", "短", "S3", now["version"])
+            gone = save(scope, NOTE, "withdraw", None, "S4", new["version"])
+            before = self.snapshot()
+            history = read(scope, NOTE)
+            self.assertEqual(history.version, gone["version"])
+            self.assertIsNone(history.current())
+            self.assertEqual([r["value"] for r in history.rows], ["旧" * 600, text, "短", None])
+            self.assertEqual([r["source"] for r in history.rows], ["S1", "S2", "S3", "S4"])
+            self.assertEqual(self.snapshot(), before)
+
+    def test_K7_block_credentials_without_invalidating_old_short_history(self):
+        for marker in ["api_key=x", "ghp_" + "a" * 25, "Authorization: Bearer " + "x" * 20,
+                       "sk-" + "a" * 25, "-----BEGIN PRIVATE\nKEY-----", "private_key=x",
+                       "access-token=xx", "password=xx", "secret=xx", "client_secret=xx",
+                       "access_to\nken\t= hidden", "tok\nen: hidden", "-----BEGIN PRI\nVATE KEY-----",
+                       "github_pat_" + "x" * 25]:
+            for text in [marker, "例" * 8000 + "\n" + marker + "\n结尾", "例" * 16000 + "\n" + marker]:
+                with self.assertRaises(ValueError) as error:
+                    value_for(NOTE, text)
+                self.assertNotIn(marker, str(error.exception))
+        before = self.snapshot()
+        refused = self.learn(self.a, NOTE, "token=synthetic_token", "T1", "--root", ".", code=1)
+        self.assertNotIn("synthetic_token", json.dumps(refused))
+        self.assertEqual(self.snapshot(), before)
+        original = self.learn(self.a, NOTE, "合法旧文", scope="personal")["record"]
+        path, = self.memory.rglob("history.md")
+        path.write_bytes(encode(NOTE, [dict(original, value="token=legacy_sample")]))
+        self.assertEqual(self.recall(self.a, NOTE, "--scope", "personal")["value"], "token=legacy_sample")
+
+    def test_K7_check_credential_boundaries_and_split_tokens(self):
+        for marker in ("-----BEGIN PGP PRIVATE\nKEY BLOCK-----", "-----BEGIN PGP PRI\nVATE KEY BLOCK-----",
+                       "AKIA" + "A" * 16, "AK\nIA" + "1" * 16, "passwd=synthetic_sample",
+                       '"secret_key": "synthetic_sample"', "anthropic_auth_token=synthetic_sample"):
+            with self.subTest(marker=marker):
+                with self.assertRaisesRegex(ValueError, "凭据"):
+                    value_for(NOTE, marker)
+                with self.assertRaisesRegex(ValueError, "凭据"):
+                    value_for(NOTE, "x" * 60000 + "\n" + marker)
+        for value in ("task-documentation-review", "步骤\ntask-documentation-review"):
+            with self.subTest(value=value):
+                self.assertEqual(value_for(NOTE, value), value)
+
+    def test_K7_reject_credentials_in_new_note_metadata_only(self):
+        before = self.snapshot()
+        for topic, source in ((NOTE, "Authorization: Bearer synthetic_sample"),
+                              ("token=synthetic_sample", "S"), (NOTE, "passwd=synthetic_sample")):
+            with self.subTest(topic=topic, source=source):
+                msg = self.learn_text(self.a, topic, "body-only\ncase", source, "--root", ".", code=1)
+                self.assertIn("凭据", msg["reason"])
+                self.assertNotIn("synthetic_sample", json.dumps(msg))
+                self.assertNotIn("body-only", json.dumps(msg))
+                self.assertEqual(self.snapshot(), before)
+        self.learn(self.a, NOTE, "safe", "passwd=synthetic_sample", "--root", ".", code=1)
+        self.assertEqual(self.snapshot(), before)
+        original = self.learn(self.a, NOTE, "safe", scope="personal")["record"]
+        path, = self.memory.rglob("history.md")
+        old = dict(original, source="passwd=legacy_sample", value="AKIA" + "A" * 16)
+        path.write_bytes(encode(NOTE, [old]))
+        self.assertEqual(self.recall(self.a, NOTE, "--scope", "personal")["record"], old)
+        self.assertEqual(path.read_bytes(), encode(NOTE, [old]))
+
     def test_D1_D2_keep_original_project_and_active_note(self):
         project = self.bind(self.a)["project_id"]
         original = self.learn(self.a, NOTE, "A-only")
@@ -41,7 +173,12 @@ class FirstUse(MemoryLab):
         for flags in ([*base, "--topic", NOTE], [*base, "--topic", NOTE, *record, "--history"],
                       [*base, "--topic", WIDTH, *record], ["--scope", "project", "--topic", NOTE, *record],
                       ["--scope", "personal", *base[2:], "--topic", NOTE, *record],
-                      [*base, "--search", NOTE, *record], [*base, "--list-topics", *record]):
+                       [*base, "--search", NOTE, *record], [*base, "--list-topics", *record],
+                       ["--scope", "personal", "--topic", NOTE, *record, "--history"],
+                       ["--scope", "personal", "--topic", WIDTH, *record],
+                       ["--scope", "personal", "--search", NOTE, *record],
+                       ["--scope", "personal", "--topic", NOTE, "--record-id", "invalid"],
+                       ["--scope", "visible", "--topic", NOTE, *record]):
             self.query(self.a, "exo-recall", *flags, code=1)
         self.assertEqual(self.opened(log), [])
 

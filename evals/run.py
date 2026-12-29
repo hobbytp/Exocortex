@@ -24,7 +24,7 @@ def main():
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
                TMP=str(TEST_DIR), TEMP=str(TEST_DIR), TMPDIR=str(TEST_DIR))
     for key in ("PYTHONPATH", "PYTHONHOME", "EXOCORTEX_HOME", "EXOCORTEX_STATE_DIR",
-                "EXOCORTEX_SKILL_SOURCE", "EXOCORTEX_MEMORY_DIR",
+                "EXOCORTEX_SKILL_SOURCE", "EXOCORTEX_SKILL_LIBRARY", "EXOCORTEX_MEMORY_DIR",
                 "EXOCORTEX_TEST_MODE"):
         env.pop(key, None)
     modules = sorted(Path(__file__).parent.glob("test_*.py"),

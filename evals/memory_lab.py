@@ -1,4 +1,5 @@
 """Shared fixtures for real P1 subprocesses, never the user's checkout or state."""
+import hashlib
 import json
 from pathlib import Path
 import uuid
@@ -34,13 +35,13 @@ class MemoryLab(Case):
         self.env.update(TMP=str(self.folder.parent), TEMP=str(self.folder.parent),
                         TMPDIR=str(self.folder.parent))
 
-    def command(self, cwd, tool, *args, env=None):
+    def command(self, cwd, tool, *args, env=None, input_bytes=None):
         self.uid = str(uuid.uuid4())
         return run([EPUB_PY, "-IB", "-X", "utf8", self.caller, tool, "--run-id", self.uid, *args],
-                   cwd, env=env or self.env)
+                   cwd, env=env or self.env, input_bytes=input_bytes)
 
-    def query(self, cwd, tool, *args, code=0, env=None):
-        proc = self.command(cwd, tool, *args, env=env)
+    def query(self, cwd, tool, *args, code=0, env=None, input_bytes=None):
+        proc = self.command(cwd, tool, *args, env=env, input_bytes=input_bytes)
         self.assertEqual(proc.returncode, code, (proc.stdout, proc.stderr))
         msg = json.loads(proc.stdout)
         self.assertEqual(msg["run_id"], self.uid)
@@ -61,6 +62,11 @@ class MemoryLab(Case):
 
     def recall(self, cwd, topic=WIDTH, *args, **kw):
         return self.query(cwd, "exo-recall", "--topic", topic, *args, **kw)
+
+    def learn_text(self, cwd, topic, text, source, *args, **kw):
+        digest = hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()
+        return self.learn(cwd, topic, None, source, "--value-stdin", "--value-sha256", digest,
+                          *args, input_bytes=text.encode(), **kw)
 
     def bind(self, cwd):
         return self.query(cwd, "exo-learn", "--scope", "project", "--root", ".", "--action", "bind")

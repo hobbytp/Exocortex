@@ -1,5 +1,8 @@
 # 跨客户端工具验收
 
+- [64 KiB 普通笔记](expanded-notes.md)覆盖二进制输入、字节边界、回读、历史和独立库切换。
+- [离线技能库](agent-skill-library.md)覆盖整包预览、确认、Git 版本、外部证据与独立恢复。以下全量入口自动发现 `test_skill_library*.py`。
+
 所有用例使用合成输入。在仓库根目录的 PowerShell 运行。先准备 EPUB、证件照工具的 uv 环境和 EPUB 所需的 Chromium。Windows 还需准备[磁盘清理工具的独立环境](../tools/windows_disk_cleanup/README.md)。测试不会安装工具、模型或技能到个人目录。
 
 ## 一次运行全部离线检查

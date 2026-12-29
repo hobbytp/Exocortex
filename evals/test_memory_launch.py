@@ -1,4 +1,5 @@
 """Verify installed skills with their own ids and working directory."""
+import hashlib
 import json
 import os
 import shutil
@@ -8,11 +9,123 @@ from unittest.mock import patch
 from memory_lab import MemoryLab, NOTE, LESSON
 from support import EPUB_PY, run
 from test_publish import installer, location
-from exo.protocol import Unconfirmed, check_result
+from exo.protocol import Arguments, Unconfirmed, check_result
+from exo.memory import arguments
 from exo.release import verify_installed
 
 
 class MemoryLaunch(MemoryLab):
+    def install_notes(self):
+        self.host = self.folder / "profile/.codex/skills"
+        cfg = dict(project=str(self.repo), home=str(self.folder / "profile"), memory_dir=str(self.memory),
+                   locations=[location("codex", self.host, "exo-learn", "exo-recall")])
+        plan = installer.preview(self.checkout, cfg, self.state)
+        return cfg, installer.publish(self.checkout, cfg, self.state, plan["approval"])["release_id"]
+
+    def test_K7_pipe_only_for_explicit_plain_notes(self):
+        base = ["--run-id", self.uid, "--scope", "project", "--topic", NOTE, "--source", "T"]
+        pair = ["--value-stdin", "--value-sha256", "a" * 64]
+        with patch("sys.stdin") as stream:
+            for flags in [pair[:1], pair[1:], pair * 2, [*pair, "--value", "other"],
+                          [*pair[:2], "A" * 64], [*pair[:2], "a" * 63],
+                          *([*pair, "--action", a] for a in ["bind", "withdraw", "feedback",
+                                                              "withdraw-feedback", "join", "leave"])]:
+                with self.assertRaises(ValueError):
+                    arguments(Arguments(allow_abbrev=False), "exo-learn", [*base, *flags])
+            for tool in ["exo-recall", "exo-review", "exo-improve"]:
+                with self.assertRaises(ValueError):
+                    arguments(Arguments(allow_abbrev=False), tool, [*base, *pair])
+            base[5] = "epub-to-pdf.width_px"
+            with self.assertRaises(ValueError):
+                arguments(Arguments(allow_abbrev=False), "exo-learn", [*base, *pair])
+            stream.buffer.read.assert_not_called()
+
+    def test_K8_installed_personal_selection_revalidates_current_record(self):
+        self.install_notes()
+        old = self.learn_text(self.a, NOTE, "personal\nLastLine", "S1", scope="personal")
+        flags = ["--scope", "personal", "--topic", NOTE, "--record-id", old["change"]["id"]]
+        msg = self.launch("exo-recall", *flags)
+        self.assertEqual(msg["effective_args"]["record_id"], flags[-1])
+        uid = msg["run_id"]
+        with patch.dict(os.environ, self.env):
+            install = verify_installed(self.checkout, "exo-recall", self.host / "exo-recall")
+
+            def reject(fake, installation=install):
+                with self.assertRaises(Unconfirmed):
+                    check_result(uid, 0, json.dumps(fake), tool="exo-recall", argv=["--run-id", uid, *flags],
+                                 home=self.checkout, cwd=self.a, installation=installation)
+
+            reject(msg, None)
+            record = dict(msg["result"]["record"], value="unconfirmed")
+            reject(dict(msg, result=dict(msg["result"], value="unconfirmed", record=record)))
+            self.learn_text(self.a, NOTE, "personal\nReplacement", "S2", "--action", "correct",
+                            "--version", old["version"], scope="personal")
+            reject(msg)
+            self.assertNotIn("Replacement", json.dumps(self.launch("exo-recall", *flags, code=1)))
+
+    def test_K7_refuse_stream_before_binding(self):
+        self.install_notes()
+        base = ["--scope", "project", "--root", ".", "--topic", NOTE, "--source", LESSON]
+        before = self.snapshot()
+        for raw in [b"", b" \n\t", b"bad\xff", b"\xef\xbb\xbfabc", b"a\rb", b"a\x00b",
+                    b"token=synthetic", b"Z" * 65537, b"Z" * 131073, b"changed"]:
+            approved = b"changEd" if raw == b"changed" else raw
+            sha = hashlib.sha256(approved).hexdigest()
+            msg = self.launch("exo-learn", *base, "--value-stdin", "--value-sha256", sha,
+                              input_bytes=raw, code=1)
+            self.assertNotIn("synthetic", json.dumps(msg))
+            if len(raw) >= 65537:
+                self.assertIn("65536", msg["reason"])
+        self.launch("exo-learn", *base, "--value", "a" * 601, code=1)
+        self.launch("exo-learn", *base, "--value", "a\nb", code=1)
+        self.launch("exo-learn", *base, "--value", "a", "--value-stdin", "--value-sha256",
+                    "0" * 64, code=1, input_bytes=b"a")
+        self.assertEqual(before, self.snapshot())
+
+    def test_K7_large_confirmed_receipt_and_recalled_text(self):
+        cfg, release = self.install_notes()
+        project = self.bind(self.a)["project_id"]
+        source = "字" * 21842 + "\r\n\t🪴末x"
+        text = source.replace("\r\n", "\n")
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        self.assertEqual(len(text.encode()), 65536)
+        flags = ["--scope", "project", "--project-id", project, "--topic", NOTE, "--source", LESSON,
+                 "--value-stdin", "--value-sha256", sha]
+        msg = self.launch("exo-learn", *flags, input_bytes=source.encode())
+        result = msg["result"]
+        self.assertEqual(result["change"]["value_bytes"], 65536)
+        self.assertEqual(result["change"]["value_sha256"], sha)
+        self.assertNotIn("字字", json.dumps(msg, ensure_ascii=False))
+        self.assertTrue(msg["checks"]["reread"])
+        selected = self.launch("exo-recall", *flags[:6], "--record-id", result["change"]["id"])
+        self.assertEqual(selected["result"]["value"], text)
+        uid = msg["run_id"]
+        with patch.dict(os.environ, self.env):
+            install = verify_installed(self.checkout, "exo-learn", self.host / "exo-learn")
+
+            def reject(fake, tail=flags):
+                with self.assertRaises(Unconfirmed):
+                    check_result(uid, 0, json.dumps(fake), tool="exo-learn", argv=["--run-id", uid, *tail],
+                                 home=self.checkout, cwd=self.a, installation=install)
+
+            for changes in [dict(source="other"), dict(value_bytes=True), dict(value_bytes=2),
+                            dict(value_sha256="a" * 64), dict(id=str(uuid.uuid4())), dict(value="extra")]:
+                reject(dict(msg, result=dict(result, change=dict(result["change"], **changes))))
+            for changes in [dict(version="a" * 64), dict(scope="personal"), dict(record=None)]:
+                reject(dict(msg, result=dict(result, **changes)))
+            reject(msg, [*flags[:-1], "0" * 64])
+            reject(msg, [*flags[:8], "--value", "x"])
+            stale = self.launch("exo-learn", *flags, code=1, input_bytes=source.encode())
+            self.assertNotIn("字字", json.dumps(stale, ensure_ascii=False))
+            short = self.launch("exo-learn", *flags[:8], "--action", "correct", "--version",
+                                result["version"], "--value", "简版")["result"]
+            reject(msg)
+        self.launch("exo-learn", "--scope", "project", "--topic", NOTE, "--action", "withdraw",
+                    "--version", short["version"], "--source", "W")
+        back = installer.preview_revoke(self.state, release, cfg)["approval"]
+        self.assertFalse(installer.revoke(self.state, release, cfg, back)["conflicts"])
+        self.assertFalse((self.host / "exo-learn").exists())
+
     def test_D3_confirmed_note_never_rebinds_or_sets_preference(self):
         self.host = self.folder / "profile/.codex/skills"
         cfg = dict(project=str(self.repo), home=str(self.folder / "profile"),
@@ -159,10 +272,12 @@ class MemoryLaunch(MemoryLab):
         self.env.pop("EXOCORTEX_MEMORY_DIR")
         self.assertEqual(self.launch("exo-recall", *flags)["result"]["value"], default.name)
 
-    def launch(self, name, *args, code=0):
+    def launch(self, name, *args, code=0, input_bytes=None):
         uid = str(uuid.uuid4())
         entry = self.host / name / "launch.py"
-        proc = run([EPUB_PY, "-IB", "-X", "utf8", entry, "--run-id", uid, *args], self.a, env=self.env)
+        proc = run([EPUB_PY, "-IB", "-X", "utf8", entry, "--run-id", uid, *args], self.a,
+                   env=self.env, input_bytes=input_bytes)
+        self.assertFalse(proc.stderr)
         self.assertEqual(proc.returncode, code, (proc.stdout, proc.stderr))
         with patch.dict(os.environ, self.env):
             msg = check_result(uid, code, proc.stdout, tool=name, argv=["--run-id", uid, *map(str, args)],

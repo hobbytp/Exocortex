@@ -25,6 +25,12 @@ def launcher_in(command, cwd):
         if not script.is_absolute():
             script = Path(cwd) / script
         argv = args[index + 1:]
+        if any(arg.split("=", 1)[0] in ("--value-stdin", "--value-sha256") for arg in argv):
+            # shlex alone would accept an echo of the invocation or a shell pipeline.
+            if (not re.fullmatch(r"(?i)python(?:3(?:\.\d+)?)?(?:\.exe)?", Path(args[0]).name)
+                    or args[1:index] not in (["-IB"], ["-IB", "-X", "utf8"])
+                    or re.search(r"[;&|<>()\x60$\r\n]", command)):
+                raise ValueError("ambiguous streamed write")
         uid = request_id(argv)
         action = cleanup_action(argv, uid) if script.parent.name == CLEANUP else None
         return script.parent, uid, action, argv

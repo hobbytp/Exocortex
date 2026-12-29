@@ -30,6 +30,24 @@ def sandbox_source(directory):
 
 
 class Packages(Case):
+    def test_optional_skill_manager_not_a_packaged_archive(self):
+        self.assertNotIn("exo-skill", SKILLS)
+        for host in ("dsh", "claude"):
+            with self.assertRaises(ValueError):
+                build(ROOT, "exo-skill", host)
+        pkg = build(ROOT, "exo-skill", "codex")
+        self.assertEqual(set(pkg.files), {"SKILL.md", "launch.py"})
+        self.assertIn(b"tools/epub_to_pdf/.venv/Scripts/python.exe", pkg.files["SKILL.md"])
+        self.assertIn("tools/exo/skill_versions.py", tool_files(ROOT, "exo-skill"))
+        for word in ("--approve", "单独确认", "清单", "不执行", "未验证", "EXOCORTEX_SKILL_LIBRARY"):
+            self.assertIn(word, pkg.files["SKILL.md"].decode())
+        learn = build(ROOT, "exo-learn", "codex").files["SKILL.md"].decode()
+        self.assertIn("exo-skill", learn)
+        self.assertIn("技能候选", learn.split("---", 2)[1])
+        self.assertIn("草稿", pkg.files["SKILL.md"].decode().split("---", 2)[1])
+        with self.assertRaises(ValueError):
+            build(ROOT, "csv-check", "codex")
+
     def test_D1_D2_project_choice_and_counterexample(self):
         for host in ("codex", "claude"):
             guide = build(ROOT, "exo-recall", host).files["SKILL.md"].decode()

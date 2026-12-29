@@ -1,4 +1,5 @@
 """Host-side checks on real launcher bytes, before interpreting an answer."""
+import hashlib
 import json
 import os
 import unittest
@@ -13,6 +14,30 @@ from adapters.claude_result import inspect_event, reply
 
 
 class MemoryHook(MemoryLab):
+    def test_K7_literal_digest_and_single_launcher_only(self):
+        self.install_memory("exo-learn")
+        raw = ("合成笔记\n" * 800).encode()
+        sha = hashlib.sha256(raw).hexdigest()
+        script = self.directory / "exo-learn/launch.py"
+        flags = ["--run-id", self.uid, "--scope", "personal", "--topic", NOTE, "--source", "T1",
+                 "--value-stdin", "--value-sha256", sha]
+        proc = run([EPUB_PY, "-IB", script, *flags], self.a, env=self.env, input_bytes=raw)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        cmd = f'python -IB "{script.as_posix()}" ' + " ".join(flags)
+
+        def inspect(command, stdout=proc.stdout):
+            return inspect_event(dict(tool_name="Bash", tool_input=dict(command=command),
+                                      hook_event_name="PostToolUse", cwd=str(self.a),
+                                      tool_response=dict(stdout=stdout, exitCode=0)), self.checkout)
+
+        with patch.dict(os.environ, self.env), patch("sys.stdin") as stream:
+            self.assertEqual(inspect(cmd), "memory")
+            for unsafe in ["echo hidden | " + cmd, "echo " + cmd, "true ; " + cmd,
+                           cmd.replace(sha, "0" * 64), cmd.replace(sha, "$UNRESOLVED")]:
+                self.assertEqual(inspect(unsafe), "unconfirmed")
+            self.assertEqual(inspect(cmd, proc.stdout[:40]), "unconfirmed")
+            stream.buffer.read.assert_not_called()
+
     def install_memory(self, *names):
         home = self.folder / "profile"
         self.directory = home / ".claude/skills"

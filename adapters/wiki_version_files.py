@@ -1,15 +1,12 @@
 from collections import Counter
-import hashlib
-import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
-import stat
 import unicodedata
 from urllib.parse import unquote
 
 from exo import wiki_snapshot as wiki
-from exo.release import check_plain
+from exo.archive import Refused, encode, outside_checkout, regular, sha
 from exo.storage import directory_id
 from exo.wiki_paths import check_local
 from adapters.wiki_ctl import load_allowlist
@@ -21,19 +18,6 @@ TYPES = {".md": "markdown", ".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg"}
 SIGNATURES = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff"}
 PROTECTED = wiki.FORBIDDEN_DIRS | {".exo-local", ".ssh", ".gnupg", ".codex", ".claude"}
 ROOT = Path(__file__).resolve().parents[1]
-
-
-class Refused(Exception):
-    def __init__(self, code, **details):
-        self.report = dict(error=code, **details)
-
-
-def encode(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
-
-
-def sha(raw):
-    return hashlib.sha256(raw).hexdigest()
 
 
 def binding(path):
@@ -83,21 +67,6 @@ def isolated(*paths):
         if any(path.is_relative_to(other) or other.is_relative_to(path) for other in protected):
             raise Refused("overlap")
         protected.append(path)
-
-
-def outside_checkout(path):
-    for parent in path.parents:
-        if os.path.lexists(parent / ".git") or (os.path.lexists(parent / "HEAD")
-                                                and os.path.lexists(parent / "objects")):
-            raise Refused("inside_repository")
-
-
-def regular(path):
-    check_plain(path)
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or not info.st_ino or info.st_nlink != 1:
-        raise Refused("unsafe_file")
-    return info
 
 
 def selection(path, repo):

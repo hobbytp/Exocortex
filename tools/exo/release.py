@@ -12,11 +12,12 @@ from .protocol import CLEANUP
 
 MEMORY_SKILLS = ("exo-learn", "exo-recall", "exo-review", "exo-improve")
 WIKI = "exo-wiki"
+LIBRARY = "exo-skill"
 SKILLS = {"epub-to-pdf": "epub_to_pdf", "id-photo-sheet": "id_photo",
           CLEANUP: "windows_disk_cleanup",
           **dict.fromkeys(MEMORY_SKILLS, "epub_to_pdf")}
-# Wiki is opt-in because existing callers install all of SKILLS.
-PACKAGES = SKILLS.keys() | {WIKI}
+OPT_IN = {WIKI, LIBRARY}
+PACKAGES = SKILLS.keys() | OPT_IN
 HOSTS = ("codex", "claude", "dsh")
 CLAUDE_EPUB = b"allowed-tools: Read, Write, Bash(python:*, uv:*, playwright:*)"
 PACKAGE_FILES = {"SKILL.md", "launch.py"}
@@ -63,7 +64,7 @@ def tool_files(root: Path, name: str):
     for module in ("run_tool.py", "target_snapshot.py"):
         check_plain(tools / module)
         files[f"tools/{module}"] = (tools / module).read_bytes()
-    modules = ("exo",) if name == WIKI else ("exo", SKILLS[name])
+    modules = ("exo",) if name in OPT_IN else ("exo", SKILLS[name])
     for sub in modules:
         for rel, content in tree(tools / sub, code_only=True).items():
             if rel.startswith("tests/") or rel in {"epub2pdf.py", "main.py", "src/processor.py",
@@ -108,7 +109,7 @@ class Package:
 
 
 def build(root: Path, name: str, host: str) -> Package:
-    if name not in PACKAGES or host not in HOSTS or (name == WIKI and host != "codex"):
+    if name not in PACKAGES or host not in HOSTS or (name in OPT_IN and host != "codex"):
         raise ValueError("unknown application skill or host")
     check_plain(root / "skills")
     base = tree(root / "skills" / name)
@@ -162,6 +163,11 @@ def verify_installed(root, name, folder):
         raise ValueError("no matching release, preview installation again")
     if name == WIKI and (entry["hosts"] != ["codex"] or not entry.get("wiki")):
         raise ValueError("missing Codex lab binding")
+    if name == LIBRARY:
+        from .skill_library import library_binding
+        if (entry["hosts"] != ["codex"] or
+                entry.get("skill_library") != library_binding(os.environ.get("EXOCORTEX_SKILL_LIBRARY"))):
+            raise ValueError("skill library binding changed")
     if "memory" in entry:
         from .storage import memory_binding, separate_store
         selected = os.environ.get("EXOCORTEX_MEMORY_DIR")

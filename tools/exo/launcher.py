@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from .protocol import CLEANUP, Unconfirmed, check_result, cleanup_action, emit, failure, request_id, write_message
-from .release import SKILLS, WIKI, verify_installed
+from .release import OPT_IN, SKILLS, WIKI, verify_installed
 from .storage import child
 
 
@@ -32,7 +32,7 @@ def launch(name, folder, argv):
         root = Path(os.environ["EXOCORTEX_HOME"]).resolve(strict=True)
         metadata = verify_installed(root, name, folder)
         py = Path(sys.executable)
-        if name != WIKI:
+        if name not in OPT_IN:
             env_path = root / "tools" / SKILLS[name] / ".venv"
             py = env_path / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if not py.is_file():

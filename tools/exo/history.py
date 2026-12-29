@@ -17,6 +17,11 @@ from .storage import child
 WIDTH = "epub-to-pdf.width_px"
 ABSENT = "absent"
 PAGE_SIZE = 10
+MAX_NOTE_BYTES = 64 * 1024
+NOTE_CREDENTIAL = re.compile(
+    r"""(?i)(?:authorization|token|private[_-]?key|api[_-]?key|password|passwd|secret(?:[_-]?key)?)["']?\s*[:=]|"""
+    r"(?:github_pat_|gh[pousr]_|(?<![A-Za-z0-9])sk-)[A-Za-z0-9_-]{15,}|"
+    r"(?-i:AKIA[A-Z0-9]{16})|private\s*key(?:\s*block)?-----")
 FIELDS = {"id", "type", "scope", "project_id", "topic", "value", "source", "time", "status", "replaces"}
 
 
@@ -29,9 +34,46 @@ def brief(text, limit):
     return text
 
 
-def value_for(topic, value):
+def short_note(value):
+    return isinstance(value, str) and len(value) <= 600 and value.isprintable() and value == value.strip()
+
+
+def check_note_metadata(topic, source):
+    brief(topic, 100)
+    brief(source, 180)
+    if topic != WIDTH and (NOTE_CREDENTIAL.search(topic) or NOTE_CREDENTIAL.search(source)):
+        raise ValueError("题名或出处疑似包含凭据，请先脱敏")
+
+
+def note_receipt(current):
+    """Project a reread note to the exact, body-free response for a streamed write."""
+    change = current["record"].copy()
+    data = change.pop("value").encode("utf-8")
+    change.update(value_bytes=len(data), value_sha256=hashlib.sha256(data).hexdigest())
+    return dict({k: current[k] for k in ("scope", "project_id", "root", "topic", "version", "verified")},
+                change=change, reread=True)
+
+
+def value_for(topic, value, *, stored=False):
     if topic != WIDTH:
-        return brief(value, 600)
+        # Older short records may predate the extra checks for new submissions.
+        if stored and short_note(value):
+            return brief(value, 600)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("笔记正文不能为空")
+        if not stored:
+            value = value.replace("\r\n", "\n")
+        flat = value.replace("\n", "").replace("\t", "")
+        if not flat.isprintable():
+            raise ValueError("正文只允许可打印字符、换行和制表符")
+        size = len(value.encode("utf-8"))
+        if size > MAX_NOTE_BYTES:
+            raise ValueError(f"笔记正文为 {size} 字节，UTF-8 上限 {MAX_NOTE_BYTES} 字节")
+        # AKIA identifiers can be entirely alphanumeric, including across line breaks.
+        if "AKIA" in flat or any(c in value for c in ":=-_"):
+            if NOTE_CREDENTIAL.search(value) or (flat != value and NOTE_CREDENTIAL.search(flat)):
+                raise ValueError("正文疑似包含凭据，请先脱敏")
+        return value
     if type(value) is not int or value <= 0:
         raise ValueError("EPUB 宽度必须为正整数 px")
     return value
@@ -56,7 +98,7 @@ def validate(scope, project_id, topic, rows):
             if (row["type"] != ("preference" if topic == WIDTH else "note")
                     or row["status"] not in ("active", "superseded", "withdrawn")):
                 raise ValueError("记录类型或状态不匹配")
-            value_for(topic, row["value"])
+            value_for(topic, row["value"], stored=True)
             relation = "superseded"
         for old in row["replaces"]:
             if previous.pop(old, None) != relation:
@@ -153,6 +195,9 @@ def find_notes(scope: Scope, search, page):
 
 def save(scope: Scope, topic, action, value, source, version):
     """The first read and the locked read are deliberately independent."""
+    check_note_metadata(topic, source)
+    if action != "withdraw":
+        value = value_for(topic, value)
     first = read(scope, topic)
     expected = version if version is not None else first.version
     directory = scope.directory(topic, create=True)

@@ -1,4 +1,5 @@
 """Test the collector itself. These cases are offline and never count as client evidence."""
+import hashlib
 import json
 import os
 import uuid
@@ -11,6 +12,18 @@ from exo.protocol import check_result
 
 
 class Collector(Case):
+    def test_K7_stream_receipt_and_launcher_arguments_do_not_repeat_body(self):
+        with Handoff("codex", "capture") as lab:
+            lab.prepare(sequence("capture", "codex")[0])
+            text = "synthetic-sentinel\n" * 800
+            sha = hashlib.sha256(text.encode()).hexdigest()
+            reply = self.invoke(lab, LEARN, "--scope", "personal", "--topic", "T", "--source", "S",
+                                "--value-stdin", "--value-sha256", sha, input_bytes=text.encode())
+            entries = lines(lab.entry_log)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(reply["result"]["change"]["value_sha256"], sha)
+            self.assertNotIn("synthetic-sentinel", json.dumps([entries, reply]))
+
     def test_K2_K5_current_conversation_and_separate_copy(self):
         from handoff import CAPTURE, PRIVATE
         with Handoff("codex", "capture") as lab:
@@ -197,11 +210,11 @@ class Collector(Case):
         for code in (0, 1, 3):
             self.assertFalse(permission_refusal("claude", dict(refusal, code=code)))
 
-    def invoke(self, lab, skill, *args):
+    def invoke(self, lab, skill, *args, input_bytes=None):
         lab.select(skill)
         uid = str(uuid.uuid4())
         proc = run([EPUB_PY, "-IB", "-X", "utf8", lab.package / "launch.py", "--run-id", uid, *args],
-                   lab.cwd, env=lab.env)
+                   lab.cwd, env=lab.env, input_bytes=input_bytes)
         with patch.dict(os.environ, lab.env):
             return check_result(uid, proc.returncode, proc.stdout, tool=skill, installation=lab.versions,
                                 argv=["--run-id", uid, *args], home=lab.repo, cwd=lab.cwd)

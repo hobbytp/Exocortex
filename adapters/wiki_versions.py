@@ -1,19 +1,15 @@
 """Maintainer-only local Wiki versions. Both actions preview by default."""
-from contextlib import contextmanager
 import os
 from pathlib import Path
-import shutil
-import stat
 import subprocess
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
+from exo.archive import publish, remove_readonly, staged_directory
 from exo.protocol import Arguments, emit
 from exo.release import check_plain
-from exo.storage import directory_id
 from exo.files import directory_lock
 from adapters import wiki_version_files as files, wiki_version_git as git
 from adapters.wiki_version_files import Refused, binding, encode, sha
@@ -114,47 +110,8 @@ def plan(args):
     return report, version, data, (target, other)
 
 
-def publish(stage, destination):
-    if os.name == "nt":
-        os.rename(stage, destination)
-    else:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        if not hasattr(libc, "renameat2"):
-            raise Refused("exclusive_rename_unavailable")
-        if libc.renameat2(-100, os.fsencode(stage), -100, os.fsencode(destination), 1):
-            raise OSError(ctypes.get_errno(), "exclusive rename failed")
-
-
-def remove_readonly(func, path, exc):
-    if os.name != "nt" or func not in (os.remove, os.unlink):
-        raise exc[1]
-    os.chmod(path, stat.S_IWRITE)
-    func(path)
-
-
-@contextmanager
 def staging(parent, destination):
-    stage = Path(tempfile.mkdtemp(prefix=".wiki-", dir=parent))
-    identity = None
-
-    def check_stage():
-        files.local(stage)
-        if identity is None or directory_id(stage) != identity:
-            raise Refused("stage_changed")
-
-    try:
-        identity = directory_id(stage)
-        yield stage
-        check_stage()
-        publish(stage, destination)
-    except BaseException:
-        try:
-            check_stage()
-            shutil.rmtree(stage, onerror=remove_readonly)
-        except (OSError, ValueError, Refused, KeyboardInterrupt):
-            raise Refused("verify_stage", stage=str(stage)) from None
-        raise
+    return staged_directory(parent, destination, ".wiki-", files.local, publish)
 
 
 def check_output(directory, expected):

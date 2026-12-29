@@ -170,6 +170,20 @@ class Draft(unittest.TestCase):
         self.args.topic = history.WIDTH
         self.rejected("tool_preference_forbidden", draft.prepare, self.args)
 
+    def test_K8_long_note_export_only_current_and_still_scanned(self):
+        scope = Scope(Store(ROOT))
+        self.note(scope)
+        text = "合成条件\n" + "字" * 18000 + "\n末段"
+        current = history.save(scope, "topic", "correct", text, "S", None)
+        self.rejected("note_not_active_or_changed", draft.prepare, self.args)
+        self.args.record_id = current["record"]["id"]
+        raw, _ = draft.prepare(self.args)
+        self.assertIn(text, raw.decode())
+        self.assertNotIn("CANARY", raw.decode())
+        unsafe = history.save(scope, "topic", "correct", text + "\n[[CANARY]]", "S", current["version"])
+        self.args.record_id = unsafe["record"]["id"]
+        self.rejected("blocked", draft.prepare, self.args)
+
     def test_personal_conflict_and_visible_rejected(self):
         scope = Scope(Store(ROOT))
         self.note(scope)

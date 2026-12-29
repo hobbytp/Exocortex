@@ -14,7 +14,7 @@ sys.path.insert(0, str(TOOLS))
 from exo.files import Target, sha256, staged_file
 from exo.protocol import (Arguments, CLEANUP, STATUS, check_counts, check_preview, cleanup_action, emit,
                           failure, request_id, strict_json)
-from exo.release import MEMORY_SKILLS, WIKI, verify_installed
+from exo.release import LIBRARY, MEMORY_SKILLS, WIKI, verify_installed
 from exo.scope import MemoryProblem
 
 
@@ -150,6 +150,9 @@ def cleanup_preview(argv, msg):
 
 
 def execute(argv):
+    if argv[:1] == [LIBRARY]:
+        from exo import skill_client
+        return skill_client.execute(TOOLS.parent, argv[1:])
     if argv[:1] == [WIKI]:
         from exo import wiki
         return wiki.execute(TOOLS.parent, argv[1:])

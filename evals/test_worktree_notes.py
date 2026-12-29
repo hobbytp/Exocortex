@@ -1,4 +1,6 @@
 """W1–W3. All Git operations and records belong to a disposable fixture."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import shlex
@@ -13,6 +15,8 @@ from support import EPUB_PY, run
 from test_files import junction
 from test_publish import installer, location
 from adapters.claude_result import inspect_event
+from exo.protocol import Unconfirmed, check_result
+from exo.release import verify_installed
 
 
 class WorktreeNotes(MemoryLab):
@@ -40,6 +44,55 @@ class WorktreeNotes(MemoryLab):
             self.bind(path)
             self.member(path)
         return self.learn(self.a, NOTE, "初版", "T1", scope="shared")
+
+    def test_K8_simultaneous_long_shared_corrections_exit_and_withdrawal(self):
+        first = self.pair()
+        home = self.folder / "profile"
+        host = home / ".codex/skills"
+        cfg = dict(home=str(home), project=str(self.a), locations=[location("codex", host, "exo-learn", "exo-recall")],
+                   memory_dir=str(self.memory))
+        plan = installer.preview(self.checkout, cfg, self.state)
+        installer.publish(self.checkout, cfg, self.state, plan["approval"])
+
+        def correct(work):
+            data = (("例" * 1000) + "\nSENTINEL-" + work.parent.name).encode()
+            flags = ["--run-id", str(uuid.uuid4()), "--scope", "shared", "--topic", NOTE, "--source", "S",
+                     "--action", "correct", "--version", first["version"], "--value-stdin",
+                     "--value-sha256", hashlib.sha256(data).hexdigest()]
+            return run([EPUB_PY, "-IB", host / "exo-learn/launch.py", *flags], work,
+                       env=self.env, input_bytes=data)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = sorted(pool.map(correct, (self.a, self.b)), key=lambda p: p.returncode)
+        self.assertEqual([p.returncode for p in replies], [0, 1], [p.stderr for p in replies])
+        for reply in replies:
+            self.assertNotIn("SENTINEL", reply.stdout + reply.stderr)
+        self.assertIn("版本", json.loads(replies[1].stdout)["reason"])
+        saved = json.loads(replies[0].stdout)["result"]
+        hits = self.shared(self.b, "--search", "sentinel")
+        self.assertEqual(hits["items"][0]["id"], saved["change"]["id"])
+        stale = self.shared(self.b, "--topic", NOTE, "--record-id", first["record"]["id"], code=1)
+        self.assertIn("重新选择", stale["reason"])
+        self.assertNotIn("SENTINEL", json.dumps(stale))
+        selected = ["--topic", NOTE, "--record-id", hits["items"][0]["id"]]
+        args = ["--run-id", str(uuid.uuid4()), "--scope", "shared", *selected]
+        reply = run([EPUB_PY, "-IB", host / "exo-recall/launch.py", *args], self.a, env=self.env)
+        self.assertEqual(reply.returncode, 0, (reply.stdout, reply.stderr))
+        with patch.dict(os.environ, self.env):
+            installed = verify_installed(self.checkout, "exo-recall", host / "exo-recall")
+            kwargs = dict(tool="exo-recall", argv=args, home=self.checkout, cwd=self.a, installation=installed)
+            self.assertIn("SENTINEL", check_result(args[1], 0, reply.stdout, **kwargs)["result"]["value"])
+            self.member(self.a, "leave")
+            with self.assertRaises(Unconfirmed):
+                check_result(args[1], 0, reply.stdout, **kwargs)
+        self.shared(self.a, "--topic", NOTE, code=1)
+        self.assertNotIn("SENTINEL", json.dumps(self.shared(self.a, *selected, code=1)))
+        self.learn(self.b, NOTE, None, "W", "--action", "withdraw", "--version", saved["version"], scope="shared")
+        self.assertNotIn("SENTINEL", json.dumps(self.shared(self.b, *selected, code=1)))
+        self.assertEqual(self.shared(self.b, "--search", "sentinel")["total"], 0)
+        rows = self.shared(self.b, "--topic", NOTE, "--history")["history"]
+        self.assertEqual([r["status"] for r in rows], ["superseded", "withdrawn", "withdrawal"])
+        self.assertEqual(rows[2]["replaces"], [rows[1]["id"]])
 
     def test_W2_W3_installed_handoff_membership_receipts_and_hook(self):
         home = self.folder / "profile"
